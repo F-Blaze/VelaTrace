@@ -1211,12 +1211,39 @@ _LI_CHARGER = re.compile(r"TP40[5-6]\d|TP4057|MCP738\d\d|BQ240\d\d|BQ241\d\d|BQ2
                          r"IP5\d{3}|CN3\d{3}|MAX155[45]|MAX1811|SGM4056|LP4056|ETA6\d{3}|BQ25\d{3}", re.IGNORECASE)
 
 
+# Single-cell protection ICs and their dual-FET partners: they cut the pack off on reversal/short in the - path.
+_CELL_PROTECTION = re.compile(r"DW01|FS8205|BQ297\d\d|S-82[0-9]{2}|XB\d{4}|AP9101|HY2113|CW1\d{3}|SKCL\d{4}", re.IGNORECASE)
+
+
+def _protects(design: _Design, part: Component) -> bool:
+    """Diodes and fuses protect. A P-channel MOSFET only blocks a reversed input when its gate goes to ground
+    (directly, or through a resistor with no supply on the gate): gated from VBUS/5V it is a load-sharing switch
+    whose body diode conducts a reversed cell. N-channel and unidentified transistors keep the benefit of the doubt."""
+    if design.kind[part.reference] != "transistor":
+        return True
+    from .rules_ratings import _P_PART
+    if not _P_PART.search(f"{part.value} {part.fields.get('lib_id', '')}"):
+        return True
+    gate = next((pin.net for pin in part.pins if re.fullmatch(r"G|GATE", pin.name.strip().upper())), None)
+    if gate is None:
+        return True
+    if gate in design.grounds:
+        return True
+    if gate in design.supplies:
+        return False
+    return any(design.kind[comp.reference] in {"resistor", "diode"} and any(pin.net in design.grounds for pin in comp.pins)
+               for comp, _ in design.nodes.get(gate, ())) and not any(
+        pin.net in design.supplies for comp, _ in design.nodes.get(gate, ()) for pin in comp.pins
+        if comp is not part and design.kind[comp.reference] == "resistor" and pin.net != gate and pin.net not in design.grounds)
+
+
 def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
     """Connectors carrying a supply and ground with no protection part on that supply."""
     design = _Design(snapshot)
     protective = {"diode", "fuse", "transistor"}
     exposed_on: dict[str, list[Component]] = defaultdict(list)  # undriven, unprotected supply -> connectors
     verdict: dict[str, bool] = {}
+    battery_guard = any(_CELL_PROTECTION.search(comp.value) for comp in snapshot.components if not comp.dnp)
     for conn in design.of_kind("connector"):
         nets = set(terminals(conn).values())
         if _NOT_POWER_ENTRY.search(f"{conn.value} {conn.footprint}".upper()):
@@ -1236,6 +1263,10 @@ def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
         for net in sorted(nets & design.supplies):
             if net.startswith("unconnected-(") or len(design.nodes[net]) < 2:
                 continue
+            if set(re.split(r"[^A-Z0-9]+", net_label(net))) & _SIGNAL_TOKENS:
+                continue  # BUCK-EN, 5V_PG: a control line named after a rail, not a power entry
+            if "BAT" in net_label(net) and battery_guard:
+                continue  # a cell-protection IC (DW01A + FS8205) guards the pack from the negative side
             if pi_header and _THREE_V3.search(net_label(net)):
                 continue  # a Raspberry Pi header's 3.3 V pins are the Pi's regulator output, not an input
             if net not in verdict:
@@ -1258,7 +1289,8 @@ def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
                     and not any(design.kind[comp.reference] in {"ic", "module"} and _BATTERY_PIN.fullmatch(pin.name.upper())
                                 and not _LI_CHARGER.search(comp.value)
                                 for n in group for comp, pin in design.nodes[n])
-                    and not any(design.kind[part.reference] in protective or _PROTECTION_VALUE.search(part.value)
+                    and not any((design.kind[part.reference] in protective and _protects(design, part))
+                                or _PROTECTION_VALUE.search(part.value)
                                 or _PROTECTING_IC.search(part.value)
                                 for part in parts))
             if verdict[net]:

@@ -1250,3 +1250,19 @@ def test_internal_regulator_pin_under_its_datasheet_minimum():
     small = lambda c: [f for f in check_power_unconnected(DesignSnapshot((drv, c), "t")) if "datasheet asks" in f.title]
     assert [f.refs for f in small(cap("100n"))] == [("U3",)]
     assert small(cap("4.7u")) == []
+
+
+def test_load_sharing_p_fet_is_not_reverse_polarity_protection():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import check_connector_protection
+    conn = Component("J1", "JST_PH_2", "Connector_JST:JST_PH_S2B-PH-K_1x02_P2.00mm_Horizontal", (Pin("1", "VBAT"), Pin("2", "GND")))
+    load = Component("U2", "ESP32-C3", "", (Pin("1", "VSYS", "VDD", "power_in"), Pin("2", "GND", "GND", "power_in")))
+    chg = Component("U1", "TP4056", "", (Pin("5", "VBAT", "BAT", "power_out"), Pin("4", "+5V", "VCC", "power_in"),
+                                         Pin("3", "GND", "GND", "power_in")))
+    fet = lambda gate: Component("Q1", "AO3401A", "Package_TO_SOT_SMD:SOT-23", (Pin("1", gate, "G"), Pin("2", "VSYS", "S"),
+                                                                               Pin("3", "VBAT", "D")))
+    supply = Component("J5", "USB", "", (Pin("1", "+5V", "VBUS"), Pin("2", "GND", "GND")))
+    found = lambda gate: [f for f in check_connector_protection(DesignSnapshot((conn, load, chg, fet(gate), supply), "t"))
+                          if f.refs[0] == "J1"]
+    assert found("+5V")                       # gated from VBUS: a load-sharing switch
+    assert not found("GND")                   # gate to ground: the standard reverse-polarity P-FET
