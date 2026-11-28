@@ -456,6 +456,7 @@ _SLOW_PART = re.compile(
     r"74[A-Z]{0,5}[12]G\d|NC7S[A-Z]?\d|H11L\d|6N13[5-9]|PC817|TLP\d{3}|MCP230\d\d|PCF857\d|PCA95[3-7]\d|"
     r"^(?:N?AND|N?OR|XN?OR|INV|NOT|BUF)\d?$")  # a generic single gate
 SLOW_PART_NEAR_MM = 12.0
+MODULE_NEAR_MM = 12.0   # modules with built-in decoupling and regulators: the nearest capacitor may be farther
 # eFuses and load switches (not USB current-limit switches, which want an output capacitor).
 _LOAD_SWITCH = re.compile(r"TPS259\d\d|TPS22\d{3}|MIC94\d{2,3}|SIP32\d{3}|E-?FUSE|LOAD.?SWITCH")
 # Surge stoppers / overvoltage controllers: their datasheets keep capacitors off the raw input on purpose.
@@ -532,7 +533,10 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
                 continue
             # Every pad of the IC on this net counts (SOT-223 tab, repeated supply pads): the nearest one rules.
             points = [pin.position_mm for pin in ic.pins if pin.net == net and pin.position_mm]
-            if not points or (far_ok and not _is_addressable(ic)):
+            # Modules with their own decoupling and regulators still want a capacitor within MODULE_NEAR_MM;
+            # op-amps, low-current parts, ESD arrays, displays and sockets are not judged on distance.
+            remote_only = bool(_BUILT_IN_DECOUPLING.search(f"{ic.value} {ic.footprint}".upper())) or _is_regulator(ic)
+            if not points or (far_ok and not remote_only and not _is_addressable(ic)):
                 continue
             distances = []
             for cap in caps[net]:
@@ -543,6 +547,8 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
             if distances:
                 nearest, ref = min(distances)
                 limit = SLOW_PART_NEAR_MM if _SLOW_PART.search(ic.value.upper()) else DECOUPLING_NEAR_MM
+                if far_ok and not _is_addressable(ic):
+                    limit = MODULE_NEAR_MM
                 if nearest > DECOUPLING_NEAR_MM and _is_addressable(ic):
                     far_leds[net].append((ic, ref, nearest))
                 elif nearest > limit and not (

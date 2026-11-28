@@ -1266,3 +1266,16 @@ def test_load_sharing_p_fet_is_not_reverse_polarity_protection():
                           if f.refs[0] == "J1"]
     assert found("+5V")                       # gated from VBUS: a load-sharing switch
     assert not found("GND")                   # gate to ground: the standard reverse-polarity P-FET
+
+
+def test_module_and_regulator_capacitors_only_need_to_be_within_12mm():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import check_decoupling
+    def board(value, distance):
+        part = Component("U6", value, "PCM_Espressif:ESP32-S3-WROOM-1", (Pin("2", "+3V3", "3V3", "power_in", (0.0, 0.0)),
+                                                                     Pin("1", "GND", "GND", "power_in", (0.0, 1.0))))
+        cap = Component("C4", "10u", "Capacitor_SMD:C_0805", (Pin("1", "+3V3", position_mm=(distance, 0.0)),
+                                                             Pin("2", "GND", position_mm=(distance, 1.0))))
+        return [f.rule for f in check_decoupling(DesignSnapshot((part, cap), "t"))]
+    assert board("ESP32-S3-WROOM-1", 28.7) == ["decoupling.far"]
+    assert board("ESP32-S3-WROOM-1", 8.0) == []      # within 12 mm is fine for a module
