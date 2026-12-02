@@ -247,6 +247,10 @@ _WROOM32 = re.compile(r"ESP32[-_ ]?WROOM[-_ ]?32")
 # RP2040, Raspberry Pi RP2040 datasheet (RP-008371-DS-1), section 2.8 Bootrom boot sequence: "Check if SPI CS pin is tied low
 # ('bootrom button'), and skip flash boot if so." The CS pin is QSPI_SS.
 _RP2040 = re.compile(r"(?<![A-Z0-9])RP2040(?![A-Z0-9])")
+# ESP32-C3, Espressif ESP32-C3 hardware design guidelines: GPIO2 and GPIO8 are strapping pins; download boot needs
+# GPIO8 = 1, and the reference design pulls both up with 10 kohm.
+_ESP32_C3 = re.compile(r"ESP32-?C3")
+_C3_STRAP = re.compile(r"(?:GPIO|IO)(?:2|8)")
 _RP2040_SS = re.compile(r"QSPI_?(?:SS|CS)N?")
 # Parts that legitimately share the ESP32 flash pins: SPI NOR flash and PSRAM.
 _MEMORY = re.compile(r"25[QLVF]\d|W25|GD25|MX25|IS25|XM25|FM25|EN25|BY25|ZD25|PY25|P25Q|N25Q|AT25|SST25|XT25|ZB25|BG25|S25FL|"
@@ -327,6 +331,15 @@ def check_strap_pins(snapshot: DesignSnapshot) -> list[Finding]:
                     "is the VDD_SDIO voltage strap (MTDI high at reset selects the 1.8 V regulator), and it is tied or "
                     "pulled high; the module's 3.3 V flash then fails to boot.",
                     "Remove the pull-up (keep GPIO12 low or open at reset), or burn the VDD_SDIO eFuse for 3.3 V."))
+        if _ESP32_C3.search(text):
+            loose = [pin for pin in ic.pins if any(_C3_STRAP.fullmatch(t) for t in _tokens(pin))
+                     and not (pin.net and not pin.no_connect and _tied_high(design, pin.net))]
+            if loose:
+                findings.append(_strap_finding(
+                    ic, [pin for pin in loose if pin.net] or loose, "boot straps GPIO2/GPIO8 are not pulled high",
+                    "is a boot-strap pin with no pull-up to 3V3; serial download needs GPIO8 high (and Espressif pulls "
+                    "GPIO2 high too), so flashing over UART can fail depending on what the pin's other connections do.",
+                    "Add 10 kohm pull-ups from GPIO2 and GPIO8 to 3V3, as Espressif's reference design does."))
         if _RP2040.search(text):
             ss = [pin for pin in live if _RP2040_SS.fullmatch(_pin_name(pin)) and pin.net in design.grounds]
             if ss:

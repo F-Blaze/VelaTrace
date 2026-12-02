@@ -1313,3 +1313,14 @@ def test_5v_usb_uart_driving_an_esp32_rx():
     level = lambda vcc: [f for f in check_level_mismatch(DesignSnapshot((ch(vcc), esp), "t")) if "logic" in f.title]
     assert [f.refs for f in level("+5V")] == [("U2", "U4")]
     assert level("+3V3") == []
+
+
+def test_esp32_c3_boot_straps_without_pull_ups():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_tables import check_strap_pins
+    c3 = Component("U3", "ESP32-C3-WROOM-02-H4", "", (Pin("1", "+3V3", "3V3", "power_in"), Pin("16", "/IO2", "IO2"),
+                                                       Pin("7", "/IO8", "IO8"), Pin("2", "GND", "GND", "power_in")))
+    hdr = Component("J5", "Header", "", (Pin("1", "/IO8"), Pin("2", "/IO2")))
+    pull = lambda ref, net: Component(ref, "10k", "", (Pin("1", "+3V3"), Pin("2", net)))
+    assert [f.rule for f in check_strap_pins(DesignSnapshot((c3, hdr), "t"))] == ["mcu.strap_pins"]
+    assert check_strap_pins(DesignSnapshot((c3, hdr, pull("R1", "/IO2"), pull("R2", "/IO8")), "t")) == []
