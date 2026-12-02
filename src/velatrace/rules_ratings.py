@@ -607,6 +607,30 @@ def _cap_fed_findings(design: _Design, ic: Component) -> list[Finding]:
 _INTERNAL_REG = re.compile(r"V3P3OUT|V5OUT|VCAP_?\d?|VREG_?OUT|VINT|INTVCC|LDO_?OUT|VCP")
 
 
+# Pins a datasheet requires to be supplied, often drawn as passive/NC on community symbols:
+# u-blox M8/M9/M10 V_BCKP ("connect to VCC if no backup battery") and an ESP32 chip's VDD_SPI (flash supply).
+_REQUIRED_PINS = ((re.compile(r"(?:MAX|NEO|ZOE|SAM|LEA)-M(?:8|9|10)"), re.compile(r"V_?BCKP"),
+                   "connect V_BCKP to a backup cell, or to VCC when there is none"),
+                  (re.compile(r"ESP32-(?:S2|S3|C2|C3|C5|C6|H2|D0|U4|PICO)"), re.compile(r"VDD_?SPI"),
+                   "VDD_SPI powers the (in-package) flash: decouple it and connect it as the datasheet's reference design does"))
+
+
+def _required_pins_open(design: _Design) -> list[Finding]:
+    findings = []
+    for ic in design.of_kind("ic", "module"):
+        for part, pins, fix in _REQUIRED_PINS:
+            if ic.dnp or not part.search(ic.value.upper()) or "WROOM" in ic.value.upper() or "MINI" in ic.value.upper():
+                continue
+            loose = [pin for pin in ic.pins if pins.fullmatch(_name(pin)) and (not pin.net or pin.net.startswith("unconnected-("))]
+            if loose:
+                findings.append(Finding(
+                    "pin.power_unconnected", Severity.ERROR,
+                    f"{ic.reference} ({ic.value}) {_name(loose[0])} is left open", (ic.reference,), (),
+                    f"{ic.reference} pin {loose[0].number} {_name(loose[0])} has no connection (no-connect or no net), but "
+                    f"the {ic.value} datasheet requires it: {fix}.", fix[:1].upper() + fix[1:] + "."))
+    return findings
+
+
 def _vdda_small(design: _Design) -> list[Finding]:
     """An STM32's VDDA with under 1 uF to ground: ST's datasheets ask for 1 uF + 100 nF on VDDA (the ADC reference
     on small packages), and 100 nF alone leaves ADC readings noisy."""
@@ -755,7 +779,7 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
         return []  # a PCB-sourced design has no pin types
     design = _Design(snapshot)
     findings = _usb_ground_open(design) + _regulator_pin_open(design) + _caps_to_nowhere(design) + _charger_bat_bare(design)
-    findings += _vdda_small(design) + _regulator_pin_small(design)
+    findings += _vdda_small(design) + _regulator_pin_small(design) + _required_pins_open(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue

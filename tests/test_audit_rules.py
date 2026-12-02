@@ -1279,3 +1279,13 @@ def test_module_and_regulator_capacitors_only_need_to_be_within_12mm():
         return [f.rule for f in check_decoupling(DesignSnapshot((part, cap), "t"))]
     assert board("ESP32-S3-WROOM-1", 28.7) == ["decoupling.far"]
     assert board("ESP32-S3-WROOM-1", 8.0) == []      # within 12 mm is fine for a module
+
+
+def test_required_supply_pins_left_open():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_power_unconnected
+    gnss = lambda net: Component("U13", "MAX-M10S", "", (Pin("8", "+3V3", "VCC", "power_in"), Pin("1", "GND", "GND", "power_in"),
+                                                          Pin("6", net, "V_BCKP", "power_in")))
+    open_ = [f for f in check_power_unconnected(DesignSnapshot((gnss("unconnected-(U13-V_BCKP-Pad6)"),), "t")) if "left open" in f.title]
+    assert [f.refs for f in open_] == [("U13",)]
+    assert not [f for f in check_power_unconnected(DesignSnapshot((gnss("+3V3"),), "t")) if "left open" in f.title]
