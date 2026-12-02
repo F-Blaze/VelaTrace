@@ -1289,3 +1289,16 @@ def test_required_supply_pins_left_open():
     open_ = [f for f in check_power_unconnected(DesignSnapshot((gnss("unconnected-(U13-V_BCKP-Pad6)"),), "t")) if "left open" in f.title]
     assert [f.refs for f in open_] == [("U13",)]
     assert not [f for f in check_power_unconnected(DesignSnapshot((gnss("+3V3"),), "t")) if "left open" in f.title]
+
+
+def test_usb_uart_internal_3v3_joined_to_a_regulator_output():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_power_unconnected
+    ftdi = lambda vcc: Component("U4", "FT231XQ-R", "", (Pin("1", vcc, "VCC", "power_in"), Pin("2", "3V3OUT", "3V3OUT", "power_out"),
+                                                          Pin("3", "GND", "GND", "power_in")))
+    ldo = Component("U5", "AMS1117-3.3", "", (Pin("1", "+5V", "VI", "power_in"), Pin("2", "3VP", "VO", "power_out"),
+                                              Pin("3", "GND", "GND", "power_in")))
+    link = Component("R9", "0R", "", (Pin("1", "3V3OUT"), Pin("2", "3VP")))
+    fight = lambda vcc: [f for f in check_power_unconnected(DesignSnapshot((ftdi(vcc), ldo, link), "t")) if "own 3.3 V" in f.title]
+    assert [f.refs for f in fight("VBUS")] == [("U4", "U5")]
+    assert fight("+3V3") == []

@@ -615,6 +615,48 @@ _REQUIRED_PINS = ((re.compile(r"(?:MAX|NEO|ZOE|SAM|LEA)-M(?:8|9|10)"), re.compil
                    "VDD_SPI powers the (in-package) flash: decouple it and connect it as the datasheet's reference design does"))
 
 
+def _internal_3v3_fights_regulator(design: _Design) -> list[Finding]:
+    """A USB-UART chip powered from 5 V whose internal 3.3 V regulator output (FTDI 3V3OUT, CH34x V3) is joined,
+    directly or through 0 ohm links, to another regulator's output: two regulators fight over one rail. (From a
+    3.3 V supply the datasheets tie that pin to VCC, which is fine.)"""
+    from .audit_rules import parse_resistance
+    links: dict[str, set[str]] = {}
+    for res in design.of_kind("resistor"):
+        ends = two_terminal_nets(res)
+        if ends and not res.dnp and parse_resistance(res.value) == 0:
+            links.setdefault(ends[0], set()).add(ends[1])
+            links.setdefault(ends[1], set()).add(ends[0])
+    findings = []
+    for ic in design.of_kind("ic"):
+        out = next((p for p in ic.pins if re.fullmatch(r"3V3OUT|V3", _name(p)) and p.net), None)
+        vcc = next((p.net for p in ic.pins if _name(p) == "VCC" and p.net), None)
+        if ic.dnp or out is None or not re.search(r"(?i)FT23\d|FT2\d\dX|CH34\d", ic.value) or vcc is None:
+            continue
+        volts = rail_voltage(vcc)
+        if volts is None or volts < Decimal("4.5"):
+            continue
+        reach, todo = {out.net}, [out.net]
+        while todo:
+            for nxt in links.get(todo.pop(), ()):
+                if nxt not in reach:
+                    reach.add(nxt)
+                    todo.append(nxt)
+        rival = next(((c, p) for net in reach for c, p in design.nodes.get(net, ()) if c is not ic
+                      and design.kind[c.reference] == "ic" and _base_type(p) == "power_out"), None)
+        if rival:
+            other, pin = rival
+            findings.append(Finding(
+                "net.output_contention", Severity.WARNING,
+                f"{ic.reference} {_name(out)} (its own 3.3 V regulator) is tied to {other.reference} {_name(pin)}",
+                (ic.reference, other.reference), tuple(sorted(reach))[:4],
+                f"{ic.reference} ({ic.value}) runs from {vcc} ({volts:g} V), so {_name(out)} is the output of its internal "
+                f"3.3 V regulator; it is joined to {other.reference} ({other.value}) {_name(pin)}, another regulator "
+                "output, and the two fight over the rail.",
+                f"Leave {_name(out)} with only its decoupling capacitor (and VCCIO if that is the design), or feed the "
+                "rail from one regulator."))
+    return findings
+
+
 def _required_pins_open(design: _Design) -> list[Finding]:
     findings = []
     for ic in design.of_kind("ic", "module"):
@@ -780,6 +822,7 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
     findings = _usb_ground_open(design) + _regulator_pin_open(design) + _caps_to_nowhere(design) + _charger_bat_bare(design)
     findings += _vdda_small(design) + _regulator_pin_small(design) + _required_pins_open(design)
+    findings += _internal_3v3_fights_regulator(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue
