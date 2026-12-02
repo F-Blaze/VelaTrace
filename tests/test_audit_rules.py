@@ -1302,3 +1302,14 @@ def test_usb_uart_internal_3v3_joined_to_a_regulator_output():
     fight = lambda vcc: [f for f in check_power_unconnected(DesignSnapshot((ftdi(vcc), ldo, link), "t")) if "own 3.3 V" in f.title]
     assert [f.refs for f in fight("VBUS")] == [("U4", "U5")]
     assert fight("+3V3") == []
+
+
+def test_5v_usb_uart_driving_an_esp32_rx():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_circuit import check_level_mismatch
+    ch = lambda vcc: Component("U2", "CH340C", "", (Pin("16", vcc, "VCC", "power_in"), Pin("2", "/TXD", "TXD", "output"),
+                                                    Pin("8", "GND", "GND", "power_in")))
+    esp = Component("U4", "ESP32-WROOM-32", "", (Pin("34", "/TXD", "RXD0/IO3", "input"), Pin("1", "GND", "GND", "power_in")))
+    level = lambda vcc: [f for f in check_level_mismatch(DesignSnapshot((ch(vcc), esp), "t")) if "logic" in f.title]
+    assert [f.refs for f in level("+5V")] == [("U2", "U4")]
+    assert level("+3V3") == []

@@ -188,9 +188,49 @@ def snapshot_leds(design: _Design) -> list[Component]:
     return [comp for comp in design.parts.values() if design.kind[comp.reference] in {"led", "ic", "other"} and not comp.dnp]
 
 
+# Chips whose UART I/O swings to the pin named here: CH34x I/O follows VCC, FTDI I/O follows VCCIO.
+# (CP210x, whose REGIN takes 5 V, keeps its I/O at 3.3 V and is not listed.)
+_IO_FOLLOWS = ((re.compile(r"CH34\d", re.I), "VCC"), (re.compile(r"FT23\d|FT2\d\dX", re.I), "VCCIO"))
+_NOT_5V_TOLERANT = re.compile(r"ESP32|ESP8266|RP2040|RP2350|NRF5", re.I)
+
+
+def _uart_5v_into_3v3(design: _Design) -> list[Finding]:
+    """A USB-UART bridge whose I/O runs at 5 V driving the RX of a part that is not 5 V tolerant."""
+    from .rules_signal import _uart_dir
+    findings = []
+    for ic in design.of_kind("ic"):
+        rail = next((pin.net for pattern, name in _IO_FOLLOWS if pattern.search(ic.value)
+                     for pin in ic.pins if _name(pin) == name and pin.net), None)
+        volts = rail_voltage(rail) if rail else None
+        if ic.dnp or volts is None or volts < Decimal("4.5"):
+            continue
+        for pin in ic.pins:
+            if _uart_dir(pin) != "TX" or not pin.net:
+                continue
+            nets = {pin.net}
+            for comp, _ in design.nodes.get(pin.net, ()):
+                ends = two_terminal_nets(comp)
+                if design.kind[comp.reference] == "resistor" and ends and (ohms := parse_resistance(comp.value)) is not None                         and ohms <= 1000:
+                    nets |= set(ends)
+            victim = next(((c, p) for net in nets for c, p in design.nodes.get(net, ()) if c is not ic
+                           and design.kind[c.reference] in {"ic", "module"} and _NOT_5V_TOLERANT.search(c.value)
+                           and _uart_dir(p) == "RX"), None)
+            if victim:
+                mcu, rx = victim
+                findings.append(Finding(
+                    "logic.level_mismatch", Severity.WARNING,
+                    f"{ic.reference} ({ic.value}) drives {mcu.reference} {rx.name} with {volts:g} V logic",
+                    (ic.reference, mcu.reference), tuple(sorted(nets)),
+                    f"{ic.reference} I/O runs from {rail} ({volts:g} V), so its {pin.name} swings to {volts:g} V into "
+                    f"{mcu.reference} ({mcu.value}) {rx.name}, whose pins are not 5 V tolerant.",
+                    f"Run {ic.reference}'s I/O from 3.3 V (CH340: VCC and V3 on 3.3 V; FTDI: VCCIO on 3.3 V), or add a "
+                    "level shifter or divider on the line."))
+    return findings
+
+
 def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings = _weak_gate_drive(design) + _pixel_data_from_3v3(design)
+    findings = _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _uart_5v_into_3v3(design)
     for net, nodes in design.nodes.items():
         if net in design.grounds or net in design.supplies or len(nodes) != 2:
             continue
