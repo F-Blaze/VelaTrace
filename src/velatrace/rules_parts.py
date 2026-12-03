@@ -136,6 +136,7 @@ def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"Value '{value}' and field '{name}' = '{text}' share no part-number digits, so the schematic shows one part "
             "and the BOM orders another.",
             f"Make the Value and {name} name the same part (or note the substitute on purpose)."))
+    findings += _type_mismatch(snapshot) + _coded_mismatch(snapshot) + _case_too_small(snapshot)
     for comp, name, text in package:
         chip = ar.part_kind(comp) in {"resistor", "capacitor"}
         thing = "a surface-mount chip part" if chip else "a surface-mount (DPAK/D2PAK) regulator"
@@ -180,6 +181,114 @@ def _named_differently(snapshot: DesignSnapshot) -> dict[tuple[str, str, str], l
             name, text = fields[0]
             groups.setdefault((comp.value, name, text), []).append(comp.reference)
     return groups
+# Transistor type by part name (common parts and KiCad's generic Q_NMOS/Q_PNP... symbol names).
+_TRANSISTOR_TYPES = tuple((kind, re.compile(r"(?<![A-Z0-9])(?:" + pattern + ")")) for kind, pattern in (
+    ("N-channel MOSFET", r"AO340[0246]|AO3416|SI230[24]|SI2312|DMG2302|DMN\d|2N700[02]|BSS138|BSS123|BS170|"
+                         r"IRLML(?:2502|2402|6244|6344|0030|0040|2060)|FDN3[0-3]\dN|FDV301N|NTR4003|Q_NMOS|NMOS"),
+    ("P-channel MOSFET", r"AO340[17]|AO3415|SI230[135]|SI2333|DMG2305|DMP\d|BSS84|IRLML(?:6401|6402|9301|9303|5103)|"
+                         r"FDN3\d\dP|NTR1P|NDS0605|Q_PMOS|PMOS"),
+    ("NPN transistor", r"MMBT(?:3904|2222|4401|5551)|PMBT3904|BC8[45][0-7]|BC54[6-8]|BC33[78]|2N3904|2N2222|S?S8050|"
+                       r"S901[3-8]|PBSS4\d|TIP3[135]|BCP56|Q_NPN|NPN"),
+    ("PNP transistor", r"MMBT(?:3906|2907|4403|5401)|PMBT3906|BC85[6-9]|BC55[6-8]|BC32[78]|2N3906|2N2907|S?S8550|"
+                       r"S901[25]|PBSS5\d|TIP3[246]|BCP53|Q_PNP|PNP")))
+
+
+def _transistor_type(text: str) -> str | None:
+    kinds = {kind for kind, pattern in _TRANSISTOR_TYPES if pattern.search(text.upper())}
+    return kinds.pop() if len(kinds) == 1 else None
+
+
+def _type_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
+    """A transistor whose Value names one type (P-channel DMG2305) and whose symbol another (N-channel AO3400A):
+    the drawn pin functions do not belong to the fitted part."""
+    findings = []
+    for comp in snapshot.components:
+        if comp.dnp or ar.part_kind(comp) != "transistor":
+            continue
+        symbol = comp.fields.get("lib_id", "").rsplit(":", 1)[-1]
+        fitted, drawn = _transistor_type(comp.value), _transistor_type(symbol)
+        if fitted and drawn and fitted != drawn:
+            findings.append(Finding(
+                "part.mpn_value_mismatch", Severity.WARNING,
+                f"{comp.reference} {comp.value} is a {fitted} but its symbol {symbol} is a {drawn}",
+                (comp.reference,), tuple(sorted({pin.net for pin in comp.pins if pin.net})),
+                f"{comp.reference} Value '{comp.value}' names a {fitted}, while the symbol '{symbol}' draws a {drawn}, "
+                "so the circuit is drawn for a different device than the one that will be fitted.",
+                "Use a symbol of the fitted part's type (or the part the circuit was designed for) and recheck the "
+                "pin order against the footprint."))
+    return findings
+
+
+# Murata BLM ferrite beads: three digits after the series give the impedance at 100 MHz (121 = 120 ohm, 600 = 60).
+_BLM = re.compile(r"BL[MA]\d\d[A-Z]{2}(\d\d)(\d)")
+_BEAD_VALUE = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*(k)?\s*(?:R|Ω|OHMS?)?\s*@\s*100\s*MHZ")
+# Microchip ordering suffixes: /P = PDIP, /SN = 150 mil SOIC, /ST = TSSOP, /MS = MSOP, /OT = SOT-23.
+_MCHP_SUFFIX = re.compile(r"(?:MCP|PIC|24[A-Z]{1,2}|25[A-Z]{1,2}|93[A-Z]{1,2}|TC|MIC)[0-9A-Z-]*/(P|SN|ST|MS|OT)")
+_MCHP_PACKAGE = {"P": ("PDIP", r"DIP"), "SN": ("SOIC", r"SOIC|SO-8"), "ST": ("TSSOP", r"TSSOP"),
+                 "MS": ("MSOP", r"MSOP|VSSOP"), "OT": ("SOT-23", r"SOT-23")}
+_KNOWN_PACKAGE = re.compile(r"(?i)DIP|SOIC|SO-\d|TSSOP|MSOP|SSOP|SOT-?23|QFN|DFN")
+
+
+def _coded_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
+    """A BLM bead whose Value states another impedance than its part number, or a Microchip part whose package
+    suffix names another package than the footprint."""
+    findings = []
+    for comp in snapshot.components:
+        if comp.dnp:
+            continue
+        for name, text in [("Value", comp.value), *_text_fields(comp, _PART_FIELDS)]:
+            code = re.sub(r"\s+", "", text).upper()
+            if (bead := _BLM.match(code)) and (shown := _BEAD_VALUE.search(comp.value)):
+                coded = int(bead.group(1)) * 10 ** int(bead.group(2))
+                stated = float(shown.group(1)) * (1000 if shown.group(2) else 1)
+                if abs(stated - coded) > 0.05 * coded:
+                    findings.append(Finding(
+                        "part.mpn_value_mismatch", Severity.WARNING,
+                        f"{comp.reference} is labelled {comp.value} but {text} is {coded:g} Ω at 100 MHz",
+                        (comp.reference,), (), f"Murata's code '{bead.group(1)}{bead.group(2)}' in {name} '{text}' "
+                        f"means {coded:g} Ω at 100 MHz, not the {stated:g} Ω the Value states.",
+                        "Order the bead with the impedance the design needs, or correct the Value."))
+                break
+            if (suffix := _MCHP_SUFFIX.fullmatch(code)) and _KNOWN_PACKAGE.search(comp.footprint):
+                package, pattern = _MCHP_PACKAGE[suffix.group(1)]
+                if not re.search(pattern, comp.footprint, re.I):
+                    findings.append(Finding(
+                        "part.mpn_value_mismatch", Severity.WARNING,
+                        f"{comp.reference} {text} is the {package} version but the footprint is "
+                        f"{comp.footprint.split(':', 1)[-1]}", (comp.reference,), (),
+                        f"The Microchip suffix /{suffix.group(1)} in {name} '{text}' orders the {package} package, which "
+                        "does not fit the footprint.",
+                        "Order the package that matches the footprint (e.g. /SN for SOIC, /P for PDIP), or change the "
+                        "footprint."))
+                break
+    return findings
+
+
+# Largest ceramic capacitance made in each chip case (Murata/Samsung/TDK ranges, 4-6.3 V parts), with margin.
+_CASE_MAX_F = {"01005": Decimal("1e-6"), "0201": Decimal("10e-6"), "0402": Decimal("22e-6"),
+               "0603": Decimal("100e-6"), "0805": Decimal("100e-6")}
+_CHIP_CASE = re.compile(r"(?:^|:)C_(01005|0201|0402|0603|0805)_")
+
+
+def _case_too_small(snapshot: DesignSnapshot) -> list[Finding]:
+    """Capacitors on a chip-capacitor footprint too small for any MLCC of their value (10 uF in 01005, 470 uF in 0603)."""
+    over: list[tuple[Component, str]] = []
+    for comp in snapshot.components:
+        case = _CHIP_CASE.search(comp.footprint)
+        parsed = bom.parse_value(comp.value, "capacitor") if case else None
+        if not comp.dnp and ar.part_kind(comp) == "capacitor" and parsed and parsed.value > _CASE_MAX_F[case.group(1)]:
+            over.append((comp, case.group(1)))
+    if not over:
+        return []
+    refs = tuple(sorted((comp.reference for comp, _ in over), key=_ref_order))
+    shown = "; ".join(f"{comp.reference} {comp.value} in {case}" for comp, case in over[:6])
+    return [Finding(
+        "part.mpn_value_mismatch", Severity.WARNING,
+        f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: capacitance too large for the footprint's case size",
+        refs, (), f"{shown}: no ceramic capacitor of that value is made in that case, so the value or the footprint is "
+        "wrong.", "Check the intended value and give the capacitor a case size that exists for it (or fix the value).")]
+
+
 _THT = re.compile(r"(?i)_THT|AXIAL|RADIAL|DIP-|TO-220|TO-92")
 # 78xx/79xx linear regulators: ...DT (DPAK) and ...D2T (D2PAK) are surface-mount; ST, onsemi and TI share the suffixes.
 _SMD_78XX = re.compile(r"(?:L|LM|MC|UA|KA)?7[89]M?\d\d[A-Z]*?(?:D2T|DT)(?:-?TR|G|R4G|RKG)?")
@@ -461,7 +570,9 @@ def check_nonstandard_value(snapshot: DesignSnapshot) -> list[Finding]:
         if parsed is None or not Decimal(1) <= parsed.value <= Decimal(10_000_000):
             continue
         mantissa = bom._mantissa(parsed.value)
-        if len(mantissa.as_tuple().digits) < 2 or mantissa in _E_SERIES:
+        # Potentiometers and trimmers come in 1-2-5 steps (5k, 50k): standard for them.
+        pot = len(comp.pins) >= 3 or re.search(r"(?i)POT|TRIM", f"{comp.footprint} {comp.fields.get('lib_id', '')}")
+        if mantissa in _E_SERIES or (pot and mantissa == 5):
             continue
         orderable = (_decode_mpn(text, "resistor") for _, text in _text_fields(comp, bom._MPN_FIELDS))
         if any(want is not None and _same(parsed.value, want) for want in orderable) or bom.lcsc_code(comp):

@@ -269,7 +269,7 @@ def test_series_tables():
     assert _nearest_e96(Decimal("2.73")) == Decimal("2.74")
 
 
-@pytest.mark.parametrize("value", ["2.73K", "375", "25k", "2k73", "27.3k", "2.5k", "47.1", "9.99k"])
+@pytest.mark.parametrize("value", ["2.73K", "375", "25k", "2k73", "27.3k", "2.5k", "47.1", "9.99k", "5k", "50", "6k"])
 def test_nonstandard_resistor_fires(value):
     hits = rules(design(r("R1", value=value), r("R2", value=value)), NONSTD)
     assert [(f.rule, f.severity, f.refs) for f in hits] == [(NONSTD, Severity.INFO, ("R1", "R2"))]
@@ -282,13 +282,16 @@ def test_groups_per_value_and_names_the_nearest_e96():
     assert "2.74" in next(f for f in hits if f.refs == ("R1", "R2")).evidence
 
 
-@pytest.mark.parametrize("value", ["4.99k", "2.74k", "10.2k", "1.00k", "100", "4k7", "10k", "1M", "2k", "5k", "0",
+@pytest.mark.parametrize("value", ["4.99k", "2.74k", "10.2k", "1.00k", "100", "4k7", "10k", "1M", "2k", "0",
                                    "0R", "3.3", "1.1k", "9.76M", "0.01", "20M", "100k 1%", "49.9", "100R", "10", "TBD"])
 def test_standard_or_out_of_scope_value_is_quiet(value):
     assert found(NONSTD, r("R1", value=value)) == []
 
 
 def test_nonstandard_quiet_for_dnp_non_resistors_and_orderable_mpn():
+    pot = part("R10", "50k", "Potentiometer_THT:Potentiometer_Alps_RK09K_Single_Vertical", ("1", "A"), ("2", "W"), ("3", "B"))
+    assert found(NONSTD, pot) == []   # 1-2-5 pot value
+    assert found(NONSTD, dataclasses.replace(pot, value="9k")) == [(NONSTD, ("R10",))]
     assert found(NONSTD, dnp(r("R1", value="2.73k"))) == []
     assert found(NONSTD, c(value="2.73k")) == []
     assert found(NONSTD, r("R1", value="2.5k", MPN="RK73H1ETTP2501F")) == []  # orderable as given
@@ -302,3 +305,37 @@ def test_description_tolerance_is_not_a_value():
     wrong = part("R1", "2k2", "Resistor_SMD:R_0603_1608Metric", ("1", "A"), ("2", "B"),
                  fields={"Description": "Resistor 1K 1% 0603"})
     assert [f.rule for f in rules(design(wrong), "part.mpn_value_mismatch")] == ["part.mpn_value_mismatch"]
+
+
+@pytest.mark.parametrize("value,symbol,hit", [
+    ("DMG2305UX", "Transistor_FET:AO3400A", True), ("PBSS4032NT", "Transistor_FET:DMN6075S", True),
+    ("AO3401", "Device:Q_NMOS_GSD", True), ("2N7002", "Device:Q_NMOS_GSD", False),
+    ("AO3400A", "Transistor_FET:AO3400A", False), ("BSS84", "Device:Q_PMOS_GSD", False), ("XYZ123", "Device:Q_NPN_BEC", False)])
+def test_transistor_value_and_symbol_of_different_type(value, symbol, hit):
+    q = part("Q1", value, "Package_TO_SOT_SMD:SOT-23", ("1", "G"), ("2", "S"), ("3", "D"), fields={"lib_id": symbol})
+    assert bool([f for f in rules(design(q), "part.mpn_value_mismatch") if "symbol" in f.title]) is hit
+
+
+@pytest.mark.parametrize("value,mpn,hit", [("600R@100MHz", "BLM21PG600SN1D", True), ("1k @ 100MHz", "BLM18BD121SN1D", True),
+                                           ("120R@100MHz", "BLM18PG121SN1D", False), ("Ferrite Bead", "BLM18PG121SN1D", False)])
+def test_blm_bead_value_against_impedance_code(value, mpn, hit):
+    fb = part("FB1", value, "Inductor_SMD:L_0805_2012Metric", ("1", "A"), ("2", "B"), fields={"MPN": mpn})
+    assert bool(rules(design(fb), "part.mpn_value_mismatch")) is hit
+
+
+@pytest.mark.parametrize("value,footprint,hit", [("24C02C/P", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", True),
+                                                 ("24LC256-I/SN", "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm", False),
+                                                 ("MCP1700T-3302E/TT", "Package_TO_SOT_SMD:SOT-23", False),
+                                                 ("24C02C/P", "MyLib:EEPROM", False)])
+def test_microchip_package_suffix_against_footprint(value, footprint, hit):
+    u = part("U3", value, footprint, ("1", "A"), ("2", "B"))
+    assert bool(rules(design(u), "part.mpn_value_mismatch")) is hit
+
+
+@pytest.mark.parametrize("value,footprint,hit", [("10u", "Capacitor_SMD:C_01005_0402Metric", True),
+                                                 ("470uF", "Capacitor_SMD:C_0603_1608Metric", True),
+                                                 ("100nF", "Capacitor_SMD:C_01005_0402Metric", False),
+                                                 ("22uF", "Capacitor_SMD:C_0603_1608Metric", False),
+                                                 ("470uF", "Capacitor_SMD:CP_Elec_8x10", False)])
+def test_capacitance_too_large_for_the_case(value, footprint, hit):
+    assert bool(rules(design(c("C2", value, footprint)), "part.mpn_value_mismatch")) is hit
