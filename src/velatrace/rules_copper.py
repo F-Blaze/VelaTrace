@@ -2,7 +2,7 @@
 not what the schematic meant.
 
   pcb.exposed_pad_open  an IC's centre exposed pad, or the thermal vias inside it, has no net on the PCB
-  pcb.thermal_vias_missing  a charger, motor driver or class-D amp's exposed pad has no via to the other layers
+  pcb.thermal_vias_missing  a charger, motor driver, class-D amp, buck/boost converter or ESP32's exposed pad has no via
   pcb.mains_spacing     mains copper closer than 2.5 mm to neutral, earth or low-voltage copper
   pcb.schematic_mismatch  PCB pads, pins or values differ from the saved schematic
   pcb.track_width       a motor driver's current-sense resistor is joined to its sense pin by thin track
@@ -80,7 +80,12 @@ def check_exposed_pad_open(snapshot: DesignSnapshot) -> list[Finding]:
 # Parts that turn watts into heat through their exposed pad: linear Li-ion chargers, motor drivers,
 # class-D audio amplifiers. Their datasheets' layouts all put a via array in the pad.
 _HOT_PART = re.compile(r"(?i)TP405[67]|MCP738\d\d|BQ240[5-7]\d|BQ241\d\d|BQ25\d{3}|LTC40[5-9]\d|IP53\d\d|"
-                       r"DRV8\d{3}|TMC[256]\d{3}|A49\d\d|MP6\d{3}|TPA3\d{3}|TPA2\d{3}|PAM8\d{3}|MAX9835\d|MAX9836\d")
+                       r"DRV8\d{3}|TMC[256]\d{3}|A49\d\d|MP6\d{3}|TPA3\d{3}|TPA2\d{3}|PAM8\d{3}|MAX9835\d|MAX9836\d|"
+                       # Buck/boost converters with an exposed pad (Diodes AP6xxxx, TI TPS5x/TPS6x, MPS MP1/MP2, ...)
+                       r"AP6\d{4}|TPS5\d{4}|TPS6\d{4}|LMR\d{5}|MP[12]\d{3}|SY8\d{3}|RT[68]\d{3}|"
+                       # Espressif SoCs and modules: the EP is the main ground, and the hardware design guidelines ask
+                       # for a via array in it.
+                       r"ESP32")
 
 
 def check_thermal_vias_missing(snapshot: DesignSnapshot) -> list[Finding]:
@@ -269,6 +274,11 @@ def check_mains_spacing(snapshot: DesignSnapshot) -> list[Finding]:
 
 # --- pcb.schematic_mismatch --------------------------------------------------------------------
 
+def _ref_key(ref: str) -> tuple[str, int]:
+    match = re.match(r"([A-Za-z]+)(\d*)", ref)
+    return (match.group(1), int(match.group(2) or 0)) if match else (ref, 0)
+
+
 def schematic_sync(schematic: DesignSnapshot):
     """A heavy check comparing the board's own pads and values with ``schematic`` (the saved schematic's
     netlist): pads joined differently from the schematic, and resistor/capacitor/inductor values that differ."""
@@ -395,6 +405,37 @@ def _schematic_mismatch(schematic: DesignSnapshot, copper) -> list[Finding]:
             f"{shown}{'; ...' if len(changed) > 5 else ''}. The assembly files come from the PCB, so the PCB value "
             "is the one that gets fitted.",
             "Decide which value is right, then Update PCB from Schematic (F8) so both agree before ordering."))
+    # Parts on one side only: fitted, connected schematic parts with no footprint on the board, and netted board
+    # footprints the schematic does not have (stale PCB, or parts added on the board only). KiCad's "Update PCB from
+    # Schematic" would add or remove them; graphics and panel text (REF**, GAIN) are not designators.
+    designator = re.compile(r"[A-Za-z]{1,4}\d+[A-Za-z]?")
+    on_board = {pad.ref for pad in copper.pads if pad.ref}
+    netted = {pad.ref for pad in copper.pads if pad.ref and not _open(pad.net)}
+    absent = sorted((c.reference for c in schematic.components if not c.dnp and c.reference not in on_board
+                     and designator.fullmatch(c.reference) and any(not _open(p.net) for p in c.pins)), key=_ref_key)
+    stray = sorted((ref for ref in netted if ref not in parts and designator.fullmatch(ref)), key=_ref_key)
+    if len(absent) >= 5 and len(stray) >= 5 and min(len(absent), len(stray)) >= 0.8 * max(len(absent), len(stray)):
+        # As many parts missing as extra: the same parts under other references (re-annotated, or a generated PCB).
+        findings.append(Finding(
+            "pcb.schematic_mismatch", Severity.WARNING,
+            f"The PCB uses different reference designators from the schematic ({len(absent)} vs {len(stray)} parts)",
+            tuple((absent[:4] + stray[:4])), (), f"Schematic-only references: {', '.join(absent[:6])}...; board-only "
+            f"references: {', '.join(stray[:6])}... The BOM and placement files will not match the board.",
+            "Annotate both the same way and run Update PCB from Schematic (F8), matching footprints by reference."))
+        absent = stray = []
+    for refs, title, evidence in (
+            (absent, "schematic part{s} {are} not on the PCB",
+             "fitted and connected in the saved schematic, but no footprint with that reference is on the board"),
+            (stray, "PCB footprint{s} {are} not in the schematic",
+             "on the board with connected pads, but the saved schematic has no part with that reference")):
+        if refs:
+            plural = len(refs) != 1
+            findings.append(Finding(
+                "pcb.schematic_mismatch", Severity.WARNING,
+                f"{len(refs)} " + title.format(s="s" if plural else "", are="are" if plural else "is"),
+                tuple(refs[:8]), (), f"{', '.join(refs[:8])}{', ...' if len(refs) > 8 else ''}: {evidence}, so the "
+                "board and the BOM will not match.",
+                "Run Update PCB from Schematic (F8): add the missing footprints, or delete/annotate the extra ones."))
     # A connected schematic pin whose footprint has no pad of that number is simply not on the board
     # (e.g. a TP4056's thermal pad on a plain SOIC-8 footprint).
     # A duplicate pin (a connector's extra GND, a MOSFET's second drain) is no loss while another pad of the same

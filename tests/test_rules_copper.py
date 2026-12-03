@@ -213,3 +213,15 @@ def test_four_layer_board_with_nothing_inside():
     assert [f.rule for f in check_inner_layers_empty(snap(outer))] == ["pcb.inner_layers_empty"]
     assert check_inner_layers_empty(snap([*outer, track("C", 4, layer="In1.Cu")])) == []
     assert check_inner_layers_empty(snap(outer, frozenset({"GND"}))) == []   # an unfilled zone may be inside
+
+
+def test_parts_on_only_one_side_of_schematic_and_pcb():
+    from velatrace.rules_copper import schematic_sync
+    sch = DesignSnapshot((Component("U1", "MCU", "", (Pin("1", "/A"), Pin("2", "GND"))),
+                          Component("R1", "1k", "", (Pin("1", "/A"), Pin("2", "GND"))),
+                          Component("U5", "LM358", "", (Pin("1", "/A"), Pin("4", "GND")))), "sch")
+    pads = [pad("U1", "1", "/A", 0, 0), pad("U1", "2", "GND", 0, 1), pad("R1", "1", "/A", 1, 0), pad("R1", "2", "GND", 1, 1),
+            pad("C21", "1", "/A", 2, 0), pad("C21", "2", "GND", 2, 1), pad("REF**", "1", "GND", 3, 0)]
+    copper = BoardCopper(TWO, 1.6, (), (), (), frozenset(), {}, {}, pads=tuple(pads))
+    titles = sorted(f.title for f in schematic_sync(sch)(DesignSnapshot((), "pcb", copper=copper)))
+    assert titles == ["1 PCB footprint is not in the schematic", "1 schematic part is not on the PCB"]
