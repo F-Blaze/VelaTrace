@@ -1341,3 +1341,12 @@ def test_generic_value_named_by_a_part_or_manufacturer_field():
     missing = lambda fields: [f for f in check_values(DesignSnapshot((led(fields),), "t")) if f.rule == "value.missing"]
     assert missing({}) and missing({"Manufacturer": "Lite-On"})        # a maker's name does not name the part
     assert not missing({"MANUFACTURER": "LTST-C170GKT"}) and not missing({"Part": "30R090UU"})
+
+
+def test_value_missing_skips_empty_connectors_and_bom_excluded_parts():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import check_values
+    term = Component("J1", "~", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2_1x02_P5.00mm", (Pin("1", "/A"), Pin("2", "GND")))
+    ign = Component("D9", "LED", "LED_THT:LED_D3.0mm", (Pin("1", "/B"), Pin("2", "GND")), fields={"JLCPCB_IGNORE": "true"})
+    dual = Component("D8", "LED_Dual_AKA", "LED_THT:LED_D5.0mm-3", (Pin("1", "/C"), Pin("2", "GND")), fields={"Mfr Part Nr": "WP59EGW"})
+    assert [f for f in check_values(DesignSnapshot((term, ign, dual), "t")) if f.rule == "value.missing"] == []

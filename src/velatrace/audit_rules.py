@@ -1405,10 +1405,17 @@ def _powers_ic(design: _Design, net: str) -> bool:
         for comp, pin in design.nodes[net])
 
 
+# Connector footprints that fix the part on their own (pitch, pin count and series in the name); a generic RJ45 or
+# USB footprint does not, so an empty value there is still reported.
+_NAMED_BY_FOOTPRINT = re.compile(r"(?i)PinHeader|PinSocket|TerminalBlock|Connector_JST|JST_[A-Z]{2,3}_|Molex_|Phoenix|"
+                                 r"Stamp|Castellat|IDC-Header|Wurth_|TestPoint")
+
+
 def _part_number_field(comp: Component) -> bool:
     """A 'Part', 'Manufacturer' or 'Mfr' field holding something shaped like a part number (letters and digits, no
     spaces): it names the part even though it is not a standard MPN field. A maker's name (Murata) has no digits."""
-    return any(re.fullmatch(r"(?i)part|manufacturer|mfr|mfg|manufacturer_?name", name.strip())
+    return any(re.fullmatch(r"(?i)part|manufacturer|mfr|mfg|manf#?|manufacturer_?name|(?:mfr|mfg|manf|manufacturer)\.?[ _]?"
+                            r"part[ _]?(?:nr|no|num|number|#)?\.?", name.strip())
                and re.fullmatch(r"(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9./#+_-]{4,}", text.strip())
                for name, text in comp.fields.items() if isinstance(text, str))
 
@@ -1441,6 +1448,10 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         symbol = comp.fields.get("lib_id", "").rsplit(":", 1)[-1].strip().casefold()
         empty = value in _EMPTY_VALUES
+        if (empty and kind == "connector" and _NAMED_BY_FOOTPRINT.search(comp.footprint)) or any(re.fullmatch(r"(?i)JLCPCB_IGNORE|exclude_from_bom|dnp", name)
+                                                  and str(text).strip().lower() in {"1", "true", "yes", "y"}
+                                                  for name, text in comp.fields.items()):
+            continue  # a terminal/header/castellation the footprint already names, or a part kept out of the BOM
         placeholder = not comp.dnp and _is_placeholder(value, kind)
         # A connector's text ("LED", "Crystal") labels what plugs in; generic names only mean "unset" on the part itself.
         if not (empty or placeholder or (kind != "connector" and _GENERIC_VALUE.fullmatch(value))
