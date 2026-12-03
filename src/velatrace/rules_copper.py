@@ -24,7 +24,7 @@ def _open(net: str) -> bool:
 
 def _exposed_pads(copper):
     """(ref, centre pad, pads inside it, all its pads) for every footprint whose largest pad is an SMD pad in the
-    middle of the others with at least 4 times their area: an exposed (thermal) pad."""
+    middle of the others with at least 3 times their area (a 2x2 mm DFN-8 EP is ~3.7x): an exposed (thermal) pad."""
     by_ref: dict[str, list] = {}
     for pad in copper.pads:
         if pad.ref:
@@ -37,7 +37,7 @@ def _exposed_pads(copper):
         inside = [p for p in pads if p is not big
                   and abs(p.position[0] - big.position[0]) <= reach and abs(p.position[1] - big.position[1]) <= reach]
         outer = [p for p in pads if p is not big and p not in inside]
-        if len(outer) < 4 or big.size[0] * big.size[1] < 4 * max(p.size[0] * p.size[1] for p in outer):
+        if len(outer) < 4 or big.size[0] * big.size[1] < 3 * max(p.size[0] * p.size[1] for p in outer):
             continue
         xs, ys = [p.position[0] for p in outer], [p.position[1] for p in outer]
         if min(xs) < big.position[0] < max(xs) and min(ys) < big.position[1] < max(ys):
