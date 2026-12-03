@@ -228,6 +228,49 @@ def check_ldo_dropout(snapshot: DesignSnapshot) -> list[Finding]:
                 (ic.reference,), (in_net, out_net),
                 f"{ic.reference} ({ic.value}) allows at most {vin_max:g} V at the input, and {in_net} is {vin:g} V.",
                 "Step the rail down first (buck converter) or choose a regulator rated for this input."))
+    return findings + _battery_fed_1117(design)
+
+
+_BATTERY_PIN = re.compile(r"OUT\d*|V?SYS|V?BAT\+?|BATT?|VOUT")
+
+
+def _battery_fed_1117(design: _Design) -> list[Finding]:
+    """A 1117 (about 1.1 V dropout) whose input reaches a Li-ion charger's OUT/SYS/BAT pin through fuses, ferrites,
+    <=1 ohm resistors or diodes (two hops at most): on battery the input is the cell, 3.0-4.2 V, so a 3.3 V output
+    sags to about 2-3 V."""
+    from .audit_rules import _LI_CHARGER, _series_link
+    from .rules_power import _1117
+    findings = []
+    for ic in design.of_kind("ic", "other"):
+        vin = None if ic.dnp or not _1117.search(ic.value) else _single_net(ic, _LDO_IN)
+        if not vin:
+            continue
+        seen, front = {vin}, [vin]
+        for _ in range(2):
+            ahead = []
+            for net in front:
+                for comp, _ in design.nodes.get(net, ()):
+                    ends = two_terminal_nets(comp)
+                    if comp is ic or not ends or not (_series_link(design, comp) or design.kind[comp.reference] == "diode"):
+                        continue
+                    far = ends[1] if ends[0] == net else ends[0]
+                    if far not in seen:
+                        seen.add(far)
+                        ahead.append(far)
+            front = ahead
+        charger = next(((comp, pin) for net in seen for comp, pin in design.nodes.get(net, ())
+                        if comp is not ic and not comp.dnp and _LI_CHARGER.search(comp.value)
+                        and _BATTERY_PIN.fullmatch(_pin_name(pin))), None)
+        if charger:
+            chip, pin = charger
+            findings.append(Finding(
+                "power.ldo_dropout", Severity.WARNING,
+                f"{ic.reference} ({ic.value}) runs from {chip.reference} {pin.name}, which follows the battery",
+                (ic.reference, chip.reference), (vin,),
+                f"{ic.reference}'s input {vin} comes from {chip.reference} ({chip.value}) {pin.name}, which sits at the "
+                "Li-ion cell voltage (3.0-4.2 V) when no external power is present. A 1117 needs about 1.1 V of headroom, "
+                "so its 3.3 V output sags to roughly 2-3 V on battery.",
+                "Use a low-dropout regulator (AP2112, ME6211, RT9080: about 0.2 V) or a buck-boost for the 3.3 V rail."))
     return findings
 
 

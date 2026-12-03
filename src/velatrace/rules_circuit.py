@@ -323,6 +323,46 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     return _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design) + findings
 
 
+# --- mcu.backup_pin_source --------------------------------------------------------------------
+
+# STM32 (and the GD32/CH32/APM32/AT32 clones) PC13-PC15 sit in the backup domain behind a weak power switch: the
+# datasheets allow them to sink about 3 mA and say they must not be used as current sources (e.g. to drive an LED).
+_BACKUP_DOMAIN_MCU = re.compile(r"STM32|GD32|CH32|APM32|AT32", re.IGNORECASE)
+_BACKUP_PIN = re.compile(r"(?<![A-Z0-9])PC1[345](?![0-9])")
+
+
+def check_backup_pin_source(snapshot: DesignSnapshot) -> list[Finding]:
+    """An STM32-family PC13/PC14/PC15 driving an LED's anode (through its resistor) with the cathode to ground."""
+    design = _Design(snapshot)
+    findings = []
+    for mcu in design.of_kind("ic", "module"):
+        if mcu.dnp or not _BACKUP_DOMAIN_MCU.search(mcu.value):
+            continue
+        lit = []
+        for pin in mcu.pins:
+            match = _BACKUP_PIN.search(_name(pin))
+            if not pin.net or not match:
+                continue
+            nets = {pin.net} | {end for comp, _ in design.nodes.get(pin.net, ()) if design.kind[comp.reference] == "resistor"
+                                for end in (two_terminal_nets(comp) or ())}
+            led = next((comp for net in nets for comp, lead in design.nodes.get(net, ())
+                        if design.kind[comp.reference] == "led" and not comp.dnp and re.fullmatch(r"A|ANODE", _name(lead))
+                        and any(other.net in design.grounds for other in comp.pins if other is not lead)), None)
+            if led:
+                lit.append((match.group(0), led.reference))
+        if lit:
+            findings.append(Finding(
+                "mcu.backup_pin_source", Severity.INFO,
+                f"{mcu.reference} {', '.join(p for p, _ in lit)} source{'s' if len(lit) == 1 else ''} current into "
+                f"{', '.join(led for _, led in lit)}", (mcu.reference, *(led for _, led in lit)), (),
+                f"{mcu.reference} ({mcu.value}) drives {', '.join(f'{led} from {p}' for p, led in lit)} with the cathode to "
+                "ground, so the pin sources the LED current. PC13-PC15 sit in the backup domain: the datasheet allows "
+                "about 3 mA of sink current and says they must not be used as current sources.",
+                "Turn the LED around (anode to 3.3 V through the resistor, cathode to the pin, so the pin sinks it), or "
+                "move it to another GPIO."))
+    return findings
+
+
 # --- mosfet.gate_pulldown_missing -------------------------------------------------------------
 
 _NMOS = re.compile(

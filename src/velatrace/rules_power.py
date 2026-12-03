@@ -187,10 +187,10 @@ def check_reg_out_cap_missing(snapshot: DesignSnapshot) -> list[Finding]:
             caps = _caps_to_ground(design, _group(design, pin.net))
             if not caps:
                 bare.setdefault(pin.net, pin)
-            elif _1117.search(ic.value) and pin.net not in small:
+            elif (need := _min_out_cap(ic)) and pin.net not in small:
                 total = sum((v.value for comp in caps if (v := parse_value(comp.value, "capacitor"))), Decimal(0))
-                if 0 < total < Decimal("10e-6"):
-                    small[pin.net] = (ic, pin, caps, total)
+                if 0 < total < need:
+                    small[pin.net] = (ic, pin, caps, total, need)
         for net, pin in bare.items():
             findings.append(Finding(
                 "power.reg_out_cap_missing", Severity.WARNING,
@@ -199,19 +199,29 @@ def check_reg_out_cap_missing(snapshot: DesignSnapshot) -> list[Finding]:
                 f"{ic.reference} {_pin_text(pin)} is the regulator output, and no capacitor connects {net} to ground.",
                 "Add the output capacitor the datasheet requires (typically 1 uF to 22 uF, mind the allowed ESR) "
                 "from the output to ground, right at the regulator; many linear regulators oscillate without it."))
-    for net, (ic, pin, caps, total) in small.items():
+    for net, (ic, pin, caps, total, need) in small.items():
         findings.append(Finding(
             "power.reg_out_cap_missing", Severity.WARNING,
             f"{ic.reference} ({ic.value}) has only {float(total) * 1e6:.3g} µF on its output {net}",
             (ic.reference, *sorted(comp.reference for comp in caps)), (net,),
-            f"{', '.join(sorted(comp.reference for comp in caps))} add up to {float(total) * 1e6:.3g} µF on {net}; 1117-type "
-            "LDOs need at least 10 µF (AMS1117: 22 µF tantalum) on the output to stay stable.",
-            "Add a 10-22 µF capacitor (with the ESR the datasheet allows) from the output to ground, next to the regulator."))
+            f"{', '.join(sorted(comp.reference for comp in caps))} add up to {float(total) * 1e6:.3g} µF on {net}; "
+            f"{ic.value} needs at least {float(need) * 1e6:.3g} µF on the output to stay stable"
+            + (" (AMS1117: 22 µF tantalum)." if _1117.search(ic.value) else "."),
+            f"Add at least {float(need) * 1e6:.3g} µF (with the ESR the datasheet allows) from the output to ground, "
+            "next to the regulator."))
     return findings
 
 
 # Any maker's 1117: an NPN-pass LDO whose output needs 10 uF or more (AMS1117 asks for 22 uF tantalum).
 _1117 = re.compile(r"(?:AMS|LM|LD|AZ|NCP|SPX|TLV|AP|UA|IRU)1117", re.IGNORECASE)
+# Datasheet minimum output capacitance for stability (TI LP2985 / LP2950, ST L4931, Microchip MIC5205: 2.2 uF;
+# TI LM2937: 10 uF).
+_MIN_OUT_CAP = ((_1117, Decimal("10e-6")), (re.compile(r"LM2937", re.IGNORECASE), Decimal("10e-6")),
+                (re.compile(r"LP2985|LP295[01]|L4931|MIC5205", re.IGNORECASE), Decimal("2.2e-6")))
+
+
+def _min_out_cap(ic: Component) -> Decimal | None:
+    return next((need for pattern, need in _MIN_OUT_CAP if pattern.search(ic.value)), None)
 
 
 # --- power.bootstrap_cap_missing --------------------------------------------------------------

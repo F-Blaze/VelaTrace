@@ -294,6 +294,16 @@
    ]
   },
   {
+   "rule": "mcu.backup_pin_source",
+   "refs": [
+    "U2",
+    "D8",
+    "D9",
+    "D10"
+   ],
+   "nets": []
+  },
+  {
    "rule": "value.missing",
    "refs": [
     "D1",

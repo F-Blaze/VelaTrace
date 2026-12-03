@@ -1413,3 +1413,38 @@ def test_usb_data_lines_without_esd():
     esd = Component("U2", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6", (Pin("1", "/D+", "I/O1"), Pin("3", "/D-", "I/O2")))
     assert board(esd) == []
     assert board(value="BQ25792") == []   # a charger reads D+/D- only to detect the source
+
+
+def test_1117_fed_from_a_charger_output_that_follows_the_battery():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_tables import check_ldo_dropout
+    charger = Component("U1", "MCP73871", "", (Pin("1", "+5V", "OUT", "power_out"), Pin("2", "VBAT", "VBAT")))
+    fuse = Component("F2", "PTC 500mA", "Fuse:Fuse_0805_2012Metric", (Pin("1", "+5V"), Pin("2", "Net-(F2-Pad2)")))
+    ldo = lambda value: Component("VR1", value, "", (Pin("3", "Net-(F2-Pad2)", "VIN", "power_in"),
+                                                      Pin("2", "+3V3", "VOUT", "power_out"), Pin("1", "GND", "GND")))
+    found = lambda value: [f.refs for f in check_ldo_dropout(DesignSnapshot((charger, fuse, ldo(value)), "t"))
+                           if "follows the battery" in f.title]
+    assert found("LM1117MPX-3.3") == [("VR1", "U1")]
+    assert found("AP2112K-3.3") == []
+
+
+def test_lp2985_output_below_its_2u2_minimum():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_power import check_reg_out_cap_missing
+    ldo = Component("U3", "LP2985-3.3", "", (Pin("1", "+5V", "VIN", "power_in"), Pin("5", "+3V3", "VOUT", "power_out"),
+                                             Pin("2", "GND", "GND", "power_in")))
+    cap = lambda value: Component("C4", value, "Capacitor_SMD:C_0603_1608Metric", (Pin("1", "+3V3"), Pin("2", "GND")))
+    small = lambda value: [f.refs[0] for f in check_reg_out_cap_missing(DesignSnapshot((ldo, cap(value)), "t")) if "only" in f.title]
+    assert small("1uF") == ["U3"]
+    assert small("2.2uF") == []
+
+
+def test_stm32_pc13_sourcing_an_led():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_circuit import check_backup_pin_source
+    mcu = Component("U1", "STM32F407VGTx", "", (Pin("7", "/LED1", "PC13"), Pin("8", "/LED2", "PA5"), Pin("9", "GND", "VSS")))
+    res = lambda ref, pin_net, led_net: Component(ref, "1k", "Resistor_SMD:R_0603_1608Metric", (Pin("1", pin_net), Pin("2", led_net)))
+    led = lambda ref, a, k: Component(ref, "LED_Red", "LED_SMD:LED_0603_1608Metric", (Pin("2", a, "A"), Pin("1", k, "K")))
+    found = lambda *parts: [f.refs for f in check_backup_pin_source(DesignSnapshot((mcu, *parts), "t"))]
+    assert found(res("R16", "/LED1", "/A1"), led("D8", "/A1", "GND"), res("R17", "/LED2", "/A2"), led("D9", "/A2", "GND")) == [("U1", "D8")]
+    assert found(res("R16", "/LED1", "/K1"), led("D8", "+3V3", "/K1")) == []   # sinking is fine
