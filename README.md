@@ -8,7 +8,7 @@
 [![Status: alpha](https://img.shields.io/badge/status-alpha-orange)](#honest-limits)
 
 <p align="center">
-  <img src="docs/hero.gif" alt="VelaTrace on a demo board in KiCad: Check design lists findings, an LED finding is expanded, Route board draws a preview, Approve applies the copper" width="820">
+  <img src="docs/hero.gif" alt="VelaTrace checking a small demo board in KiCad 10: finds an LED with no resistor and a capacitor value written two ways, the fix, a re-check, then routing the board" width="820">
 </p>
 <p align="center"><sub>Recorded on the demo board in <a href="examples/velatrace-demo">examples/velatrace-demo</a>, which has deliberately planted issues. Waiting time is cut; the route took about 10 seconds.</sub></p>
 
