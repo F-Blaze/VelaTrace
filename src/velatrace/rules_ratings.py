@@ -452,7 +452,7 @@ def _is_coil_relay(design: _Design, relay: Component) -> bool:
 
 def check_flyback_missing(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings = _inductive_load_flyback(design)
+    findings = _inductive_load_flyback(design) + _offboard_load_flyback(design)
     for relay in snapshot.components:
         if not _is_coil_relay(design, relay):
             continue
@@ -1052,4 +1052,34 @@ def _inductive_load_flyback(design: _Design) -> list[Finding]:
                 f"{comp.reference} sits between {rail} and {low}, which {driver.reference} switches; a magnetic buzzer, "
                 "motor or solenoid is a coil, and with no diode across it the turn-off spike hits the transistor.",
                 f"Add a diode (1N4148 / SS14) across {comp.reference}, cathode to {rail}."))
+    return findings
+
+
+_LOAD_OUTPUT = re.compile(r"(?i)(?<![A-Z])(?:OUT\d*|OUTPUT|LOAD|MOTOR|PUMP|VALVE|SOLENOID|FAN|BUZZ\w*)(?![A-Z])")
+
+
+def _offboard_load_flyback(design: _Design) -> list[Finding]:
+    """A low-side transistor whose switched node goes straight to an output connector (OUT, LOAD, MOTOR, PUMP ...)
+    with no diode on it: if the load there is a motor, solenoid or relay, its turn-off spike hits the transistor."""
+    groups: dict[str, list] = {}
+    for fet in design.of_kind("transistor"):
+        pins = {_name(pin)[:1]: pin.net for pin in fet.pins if pin.net}
+        drain, source = pins.get("D") or pins.get("C"), pins.get("S") or pins.get("E")
+        if fet.dnp or not drain or source not in design.grounds:
+            continue
+        others = [comp for comp, _ in design.nodes.get(drain, ()) if comp is not fet]
+        outputs = [comp for comp in others if design.kind[comp.reference] == "connector"
+                   and _LOAD_OUTPUT.search(f"{comp.value} {drain.rsplit('/', 1)[-1]}")]
+        if outputs and not any(design.kind[comp.reference] in {"diode", "led"} for comp in others):
+            groups.setdefault(fet.value, []).append((fet, outputs[0], drain))
+    findings = []
+    for value, rows in groups.items():
+        refs = tuple(ref for fet, conn, _ in rows for ref in (fet.reference, conn.reference))
+        shown = ", ".join(f"{fet.reference} -> {conn.reference}" for fet, conn, _ in rows)
+        findings.append(Finding(
+            "inductive.flyback_missing", Severity.INFO, f"Low-side outputs {shown} have no flyback diode",
+            refs, tuple(drain for _, _, drain in rows), f"{shown}: each {value} switches an output connector with no "
+            "diode on the switched node; fine for LEDs or heaters, but a motor, solenoid, pump or relay on the "
+            "terminal returns its turn-off spike into the transistor.",
+            "If inductive loads may be connected, add a diode across each output (cathode to the supply) or a TVS."))
     return findings

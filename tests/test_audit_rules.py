@@ -1362,3 +1362,14 @@ def test_magnetic_buzzer_switched_without_a_flyback_diode():
     assert found(Component("D5", "1N4148", "", (Pin("1", "+5V", "K"), Pin("2", "/BZ", "A")))) == []
     piezo = Component("BZ1", "PS1240", "", bz.pins)
     assert check_flyback_missing(DesignSnapshot((piezo, q), "t")) == []
+
+
+def test_low_side_output_terminals_without_flyback_diodes():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_flyback_missing
+    q = Component("Q1", "AO3400A", "Package_TO_SOT_SMD:SOT-23", (Pin("1", "/G1", "G"), Pin("2", "GND", "S"), Pin("3", "/OUT1_GND", "D")))
+    term = lambda value: Component("J2", value, "TerminalBlock_Phoenix:X", (Pin("1", "+12V"), Pin("2", "/OUT1_GND")))
+    notes = lambda value, *extra: [f.severity.value for f in check_flyback_missing(DesignSnapshot((q, term(value), *extra), "t"))]
+    assert notes("OUT1") == ["info"]
+    assert notes("OUT1", Component("D1", "SS14", "", (Pin("1", "+12V", "K"), Pin("2", "/OUT1_GND", "A")))) == []
+    assert notes("Remote button") == ["info"]      # the drain net name says OUT
