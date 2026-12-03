@@ -1184,6 +1184,19 @@ def test_5v_pixel_led_data_straight_from_a_3v3_gpio():
     assert pixel(DesignSnapshot((mcu, led("+3V3"), res), "t")) == []
 
 
+def test_5v_hc_logic_inputs_straight_from_a_3v3_gpio():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_circuit import check_level_mismatch
+    mcu = Component("U1", "ESP32-WROOM-32D", "", (Pin("1", "+3V3", "3V3", "power_in"), Pin("2", "/L1", "IO16"),
+                                                 Pin("3", "/Q", "IO17")))
+    chip = lambda value, vcc: Component("U5", value, "", (
+        Pin("20", vcc, "VCC", "power_in"), Pin("2", "/L1", "A0", "tri_state"), Pin("9", "/Q", "QH", "tri_state")))
+    hc = lambda snap: [f for f in check_level_mismatch(snap) if f.refs[0] == "U5"]
+    assert [(f.refs, f.nets) for f in hc(DesignSnapshot((mcu, chip("74HC245", "+5V")), "t"))] == [(("U5", "U1"), ("+5V", "/L1"))]
+    assert hc(DesignSnapshot((mcu, chip("74HCT245", "+5V")), "t")) == []   # TTL thresholds
+    assert hc(DesignSnapshot((mcu, chip("74HC245", "+3V3")), "t")) == []
+
+
 def test_li_ion_charger_bat_pin_does_not_excuse_an_unprotected_battery_connector():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.audit_rules import check_connector_protection

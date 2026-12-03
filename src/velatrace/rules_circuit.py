@@ -184,6 +184,51 @@ def _pixel_data_from_3v3(design: _Design) -> list[Finding]:
     return findings
 
 
+# Plain 74HC/74AC (CMOS thresholds, VIH = 0.7 x VCC) and CD4000 parts; the HCT/ACT/AHCT/LVC families are left out.
+_CMOS_LOGIC = re.compile(r"(?:SN|MC|CD|NC|TC|M)?74(?:HC|AC|VHC)(?!T)\d{2,4}|(?:CD|HEF|MC1)40\d{2}[A-Z]?", re.I)
+
+
+def _hc_from_3v3(design: _Design) -> list[Finding]:
+    """A CMOS-threshold logic chip on a 4.5 V+ supply whose inputs a 3.3 V GPIO drives directly (or via a resistor)."""
+    from .audit_rules import _GPIO_PIN
+    findings = []
+    for chip in design.of_kind("ic"):
+        vcc = next((p.net for p in chip.pins if _name(p) in {"VCC", "VDD"} and p.net), None)
+        volts = rail_voltage(vcc) if vcc else None
+        if chip.dnp or volts is None or volts < Decimal("4.5") or not _CMOS_LOGIC.search(chip.value):
+            continue
+        driven = []
+        for pin in chip.pins:
+            kind = _base_type(pin)
+            # tri-state counts only for input-named pins: a 74HC595's Q outputs are tri-state too
+            if not pin.net or kind not in {"input", "bidirectional", "tri_state"} \
+                    or (kind == "tri_state" and re.match(r"~?[QYO]", _name(pin))):
+                continue
+            nets = {pin.net}
+            for comp, _ in design.nodes.get(pin.net, ()):
+                ends = two_terminal_nets(comp)
+                if design.kind[comp.reference] == "resistor" and ends and pin.net in ends \
+                        and (ohms := parse_resistance(comp.value)) is not None and ohms <= 1000:
+                    nets |= set(ends)
+            driver = next((c for net in nets for c, p in design.nodes.get(net, ()) if c is not chip
+                           and design.kind[c.reference] in {"ic", "module"} and p.name and _GPIO_PIN.fullmatch(p.name)
+                           and (v := _gpio_volts(design, c)) is not None and v <= 3.6), None)
+            if driver:
+                driven.append((pin, driver))
+        if driven:
+            mcu = driven[0][1]
+            findings.append(Finding(
+                "logic.level_mismatch", Severity.WARNING,
+                f"{chip.reference} ({chip.value}) on {vcc} takes {len(driven)} input{'s' if len(driven) > 1 else ''} "
+                f"straight from 3.3 V {mcu.reference}", (chip.reference, mcu.reference),
+                tuple(sorted({vcc} | {pin.net for pin, _ in driven})),
+                f"{chip.reference} runs from {vcc} ({volts:g} V), so its inputs need about {Decimal('0.7') * volts:g} V "
+                f"for a logic high, but {mcu.reference} drives only 3.3 V "
+                f"({', '.join(sorted(_name(pin) for pin, _ in driven)[:6])}): the high level is not guaranteed.",
+                f"Use the HCT version of the part (TTL thresholds, 2 V high), or run {chip.reference} from 3.3 V."))
+    return findings
+
+
 def snapshot_leds(design: _Design) -> list[Component]:
     return [comp for comp in design.parts.values() if design.kind[comp.reference] in {"led", "ic", "other"} and not comp.dnp]
 
@@ -230,7 +275,7 @@ def _uart_5v_into_3v3(design: _Design) -> list[Finding]:
 
 def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings = _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _uart_5v_into_3v3(design)
+    findings = _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _uart_5v_into_3v3(design) + _hc_from_3v3(design)
     for net, nodes in design.nodes.items():
         if net in design.grounds or net in design.supplies or len(nodes) != 2:
             continue

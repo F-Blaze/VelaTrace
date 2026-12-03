@@ -130,6 +130,36 @@ def test_resistor_on_capacitor_footprint_fires(footprint):
     assert found(FP, r("R5", footprint=footprint)) == [(FP, ("R5",))]
 
 
+def test_ipc_land_names_count_as_resistor_and_capacitor():
+    assert found(FP, c("C12", "10u", "Custom:RESC3216X125N")) == [(FP, ("C12",))]
+    assert found(FP, c("C1", "100nF", "gimbal:CAPC1608X90N")) == []
+
+
+def q(ref, value, footprint, **fields):
+    return part(ref, value, footprint, ("1", "G"), ("2", "S"), ("3", "D"), fields=fields)
+
+
+@pytest.mark.parametrize("value", ["2N7002", "BSS138", "SS8050", "MMBT3904LT1G"])
+def test_sot23_part_on_sc70_footprint_fires(value):
+    hits = rules(design(q("Q1", value, "Package_TO_SOT_SMD:SOT-323_SC-70")), FP)
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.WARNING, ("Q1",))]
+
+
+@pytest.mark.parametrize("value,footprint", [("2N7002W", "Package_TO_SOT_SMD:SOT-323_SC-70"),
+                                             ("BSS138W", "Package_TO_SOT_SMD:SOT-323_SC-70"),
+                                             ("2N7002", "Package_TO_SOT_SMD:SOT-23")])
+def test_sc70_variant_or_sot23_footprint_is_quiet(value, footprint):
+    assert found(FP, q("Q1", value, footprint)) == []
+
+
+@pytest.mark.parametrize("value,footprint,hit", [
+    ("TPSMC30CA", "Diode_SMD:DIONM5436X244N", True), ("SMBJ15A", "Diode_SMD:D_SMA", True),
+    ("SMAJ5.0A", "Diode_SMD:D_SMA", False), ("P6SMB15CA", "Diode_SMD:D_SMB", False),
+    ("SMCJ24A", "Diode_SMD:D_SMC", False), ("SMBJ15A", "Diode_SMD:D_SMA-SMB_Universal_Handsoldering", False)])
+def test_tvs_on_wrong_do214_size(value, footprint, hit):
+    assert bool(found(FP, part("D7", value, footprint, ("1", "K"), ("2", "A")))) is hit
+
+
 def test_both_directions_make_one_finding_per_kind():
     hits = rules(design(c("C1", footprint="R_0402"), r("R1", footprint="C_0402")), FP)
     assert sorted(f.refs for f in hits) == [("C1",), ("R1",)]

@@ -205,9 +205,9 @@ def _footprint_kind(footprint: str) -> str | None:
         return "resistor"
     if library.startswith("CAPACITOR_"):
         return "capacitor"
-    if name.startswith("R_"):
+    if name.startswith(("R_", "RESC")):   # RESC/CAPC: IPC-7351 chip land names
         return "resistor"
-    if name.startswith(("C_", "CP_")):
+    if name.startswith(("C_", "CP_", "CAPC")):
         return "capacitor"
     return None
 
@@ -229,7 +229,56 @@ def check_footprint_kind_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"{len(refs)} {kind}{'s' if len(refs) != 1 else ''} on {other} footprints: {', '.join(refs)}", refs, (),
             "; ".join(f"{comp.reference} ({comp.value}) uses {comp.footprint}" for comp in comps),
             f"Check whether the symbol or the footprint is wrong and assign a {kind} footprint."))
-    return findings + _package_size_mismatch(snapshot) + _antenna_variant(snapshot)
+    return findings + _package_size_mismatch(snapshot) + _antenna_variant(snapshot) + _discrete_package(snapshot)
+
+
+# Discretes sold only in SOT-23 under the plain name (the SC-70 versions add W: 2N7002W, BSS138W, BC847W).
+_SOT23_PART = re.compile(r"(?:2N7002|BSS138|BSS84|BSS123|AO340\d|SI230\d|DMG230\d|MMBT(?:3904|3906|2222A?|2907A?)|"
+                         r"S?S8050|S?S8550|S901[2-8])(?:LT1G|LT3G|-7-F|-7|,215|TR)?")
+_SC70 = re.compile(r"(?i)SOT-?323|SC-?70|SOT-?523|SC-?89|SOT-?723|SOT-?416")
+# DO-214 TVS families: SMAJ/P4SMA/TPSMA = SMA (DO-214AC), SMBJ/P6SMB = SMB (DO-214AA), SMCJ/1.5SMC/SMDJ = SMC (DO-214AB).
+_TVS_SIZE = re.compile(r"(?:(?:\d\.\d|P\d)?(SM[ABC])J?|TP(SM[ABC])|(SMD)J)\d")
+_IPC_DIODE = re.compile(r"(?i)(?:^|:)DIO[NM]*(\d\d)\d\d")   # IPC-7351 DIOM/DIONM<body length><width>
+
+
+def _do214(footprint: str) -> str | None:
+    if "UNIVERSAL" in footprint.upper():   # D_SMA-SMB_Universal and similar dual lands
+        return None
+    for size, pattern in (("SMA", r"SMA(?![A-Z])|DO-?214AC"), ("SMB", r"SMB(?![A-Z])|DO-?214AA"),
+                          ("SMC", r"SMC(?![A-Z])|DO-?214AB")):
+        if re.search("(?i)" + pattern, footprint):
+            return size
+    if match := _IPC_DIODE.search(footprint):
+        length = int(match.group(1))   # body length, 0.1 mm: SMA 4.3, SMB 5.4, SMC 7.0
+        return "SMA" if 40 <= length < 50 else "SMB" if 50 <= length < 60 else "SMC" if 65 <= length < 82 else None
+    return None
+
+
+def _discrete_package(snapshot: DesignSnapshot) -> list[Finding]:
+    """A SOT-23-only transistor on an SC-70 class footprint, or a DO-214 TVS on the wrong SMA/SMB/SMC land."""
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for comp in snapshot.components:
+        if comp.dnp:
+            continue
+        for text in [comp.value] + [text for _, text in _text_fields(comp, _PART_FIELDS)]:
+            code = re.sub(r"\s+", "", text).upper()
+            if _SOT23_PART.fullmatch(code) and (fit := _SC70.search(comp.footprint)):
+                groups.setdefault((code, "SOT-23", fit.group(0).upper()), []).append(comp.reference)
+                break
+            if (match := _TVS_SIZE.match(code)) and (got := _do214(comp.footprint)):
+                want = (match.group(1) or match.group(2) or "SMC").replace("SMD", "SMC")
+                if want != got:
+                    groups.setdefault((code, want, got), []).append(comp.reference)
+                break
+    findings = []
+    for (part, want, got), refs in groups.items():
+        refs = sorted(refs, key=_ref_order)
+        findings.append(Finding(
+            "part.footprint_kind_mismatch", Severity.WARNING,
+            f"{', '.join(refs[:6])}: {part} is a {want} part but the footprint is {got}", tuple(refs), (),
+            f"{part} is sold in a {want} package, which does not fit a {got} land pattern.",
+            f"Use a {want} footprint, or order the {got} version of the part."))
+    return findings
 
 
 # Espressif WROOM/MINI modules: a trailing U (WROOM-1U, WROOM-32U, MINI-1U) is the external-antenna variant, with
