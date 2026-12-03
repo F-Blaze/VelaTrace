@@ -1373,3 +1373,15 @@ def test_low_side_output_terminals_without_flyback_diodes():
     assert notes("OUT1") == ["info"]
     assert notes("OUT1", Component("D1", "SS14", "", (Pin("1", "+12V", "K"), Pin("2", "/OUT1_GND", "A")))) == []
     assert notes("Remote button") == ["info"]      # the drain net name says OUT
+
+
+def test_many_supply_pin_groups_sharing_few_capacitors():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import check_decoupling
+    corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+    ic = Component("U4", "RP2040", "", tuple(Pin(str(i + 1), "+3V3", "IOVDD", "power_in", xy) for i, xy in enumerate(corners))
+                   + (Pin("9", "GND", "GND", "power_in", (5.0, 5.0)),))
+    cap = lambda ref, xy: Component(ref, "100n", "", (Pin("1", "+3V3", position_mm=xy), Pin("2", "GND", position_mm=(xy[0], xy[1] + 1))))
+    sparse = lambda *caps: [f for f in check_decoupling(DesignSnapshot((ic, *caps), "t")) if "supply-pin groups have no capacitor" in f.title]
+    assert [f.refs for f in sparse(cap("C1", (1.0, 1.0)))] == [("U4",)]
+    assert sparse(*(cap(f"C{i}", (x + 1, y + 1)) for i, (x, y) in enumerate(corners))) == []

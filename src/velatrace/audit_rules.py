@@ -491,6 +491,44 @@ def _rc_filtered(design: _Design, net: str) -> bool:
     return ohms is not None and 1 < ohms <= 1000
 
 
+def _sparse_decoupling(design: _Design, caps: dict[str, list[Component]]) -> list[Finding]:
+    """An IC whose supply pins on one rail form three or more separate groups (pins within 3 mm count as one),
+    where fewer than half the groups have a capacitor within 5 mm: one or two caps shared by a dozen supply pins.
+    Needs placed pins (an audit with PCB positions)."""
+    findings: list[Finding] = []
+    sparse: dict[str, list] = defaultdict(list)
+    for ic in design.of_kind("ic"):
+        if ic.dnp:
+            continue
+        by_net: dict[str, list] = defaultdict(list)
+        for pin in ic.pins:
+            if pin.position_mm and pin.net in design.supplies and pin.net not in design.grounds:
+                by_net[pin.net].append(pin.position_mm)
+        for net, points in sorted(by_net.items()):
+            groups: list[list] = []
+            for point in points:
+                hit = [g for g in groups if any(dist(point, q) <= 3.0 for q in g)]
+                groups = [g for g in groups if g not in hit] + [[point] + [q for g in hit for q in g]]
+            if len(groups) < 3:
+                continue
+            cap_points = [pin.position_mm for cap in caps.get(net, ()) for pin in cap.pins
+                          if pin.net == net and pin.position_mm]
+            served = sum(1 for g in groups if any(dist(a, b) <= DECOUPLING_NEAR_MM for a in g for b in cap_points))
+            if served * 2 < len(groups):
+                sparse[net].append((ic, len(points), len(groups), served))
+    for net, rows in sorted(sparse.items()):   # one finding per rail: the same layout habit on every IC
+        refs = tuple(ic.reference for ic, *_ in rows)
+        shown = "; ".join(f"{ic.reference} ({ic.value}) {pins} pins in {groups} groups, {served} with a capacitor"
+                          for ic, pins, groups, served in rows[:4])
+        findings.append(Finding(
+            "decoupling.far", Severity.WARNING,
+            f"{', '.join(refs[:4])}{', ...' if len(refs) > 4 else ''}: most {net} supply-pin groups have no capacitor nearby",
+            refs, (net,), f"{shown}{'; ...' if len(rows) > 4 else ''}: fewer than half of the separate {net} pin "
+            f"groups have a capacitor within {DECOUPLING_NEAR_MM:g} mm, so the rest are decoupled from afar.",
+            f"Place a 100 nF next to each {net} pin group (the datasheet's reference layout), with a short path to ground."))
+    return findings
+
+
 def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
     """IC supply pins with no capacitor from that net to ground; far caps (placed boards)."""
     design = _Design(snapshot)
@@ -565,6 +603,7 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
                         "current placement).",
                         f"Move {ref} (or add a 100 nF) within ~{DECOUPLING_NEAR_MM:g} mm of "
                         f"{ic.reference} {_pin_text(pins[0])}, with a short path to ground."))
+    findings += _sparse_decoupling(design, caps)
     ground = _ground_name(design)
     for net, rows in sorted(far_leds.items()):
         refs = tuple(ic.reference for ic, _, _ in rows)
