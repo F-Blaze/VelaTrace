@@ -1405,6 +1405,14 @@ def _powers_ic(design: _Design, net: str) -> bool:
         for comp, pin in design.nodes[net])
 
 
+def _part_number_field(comp: Component) -> bool:
+    """A 'Part', 'Manufacturer' or 'Mfr' field holding something shaped like a part number (letters and digits, no
+    spaces): it names the part even though it is not a standard MPN field. A maker's name (Murata) has no digits."""
+    return any(re.fullmatch(r"(?i)part|manufacturer|mfr|mfg|manufacturer_?name", name.strip())
+               and re.fullmatch(r"(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9./#+_-]{4,}", text.strip())
+               for name, text in comp.fields.items() if isinstance(text, str))
+
+
 def check_values(snapshot: DesignSnapshot) -> list[Finding]:
     """0 Ω from a supply to ground; passives whose value was never set."""
     design = _Design(snapshot)
@@ -1439,8 +1447,8 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
                 or (kind in _GENERIC_SYMBOL_KINDS and symbol and value.casefold() == symbol
                      and not _PART_NUMBER_SYMBOL.search(symbol))):
             continue
-        if not empty and (mpn_of(comp) or any(_STOCK_FIELD.search(name) and text.strip()
-                                              for name, text in comp.fields.items())):
+        if not empty and (mpn_of(comp) or _part_number_field(comp) or any(_STOCK_FIELD.search(name) and text.strip()
+                                                                          for name, text in comp.fields.items())):
             continue  # a generic value ("LED") is fine while an MPN or stock ID names the part
         if not empty and kind in {"resistor", "capacitor", "inductor"} and parse_value(value.split("_")[0], kind):
             continue  # a part-specific symbol named by its value ("20p_0402_C0G_50V") does carry the value

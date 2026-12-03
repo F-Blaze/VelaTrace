@@ -1332,3 +1332,12 @@ def test_to92_numbered_bjt_symbol_on_a_sot23_footprint():
     q = lambda names: Component("Q1", "S8050", "Package_TO_SOT_SMD:SOT-23", tuple(Pin(str(i + 1), f"/N{i}", n) for i, n in enumerate(names)))
     assert [f.refs for f in check_pinout_mismatch(DesignSnapshot((q("EBC"),), "t"))] == [("Q1",)]
     assert check_pinout_mismatch(DesignSnapshot((q("BEC"),), "t")) == []
+
+
+def test_generic_value_named_by_a_part_or_manufacturer_field():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import check_values
+    led = lambda fields: Component("D1", "LED", "LED_SMD:LED_0805_2012Metric", (Pin("1", "/A"), Pin("2", "GND")), fields=fields)
+    missing = lambda fields: [f for f in check_values(DesignSnapshot((led(fields),), "t")) if f.rule == "value.missing"]
+    assert missing({}) and missing({"Manufacturer": "Lite-On"})        # a maker's name does not name the part
+    assert not missing({"MANUFACTURER": "LTST-C170GKT"}) and not missing({"Part": "30R090UU"})
