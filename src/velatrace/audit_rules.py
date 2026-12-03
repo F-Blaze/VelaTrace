@@ -2103,6 +2103,7 @@ RULES: dict[str, Check] = {
     "relay.coil_voltage": _sibling("rules_ratings", "check_relay_coil_voltage"),
     "pin.power_unconnected": _sibling("rules_ratings", "check_power_unconnected"),
     "power.rail_split": _sibling("rules_ratings", "check_rail_split"),
+    "usb.esd_missing": _sibling("rules_ratings", "check_usb_esd"),
     "connector.qwiic_pinout": _sibling("rules_ratings", "check_qwiic_pinout"),
     "transistor.p_low_side": _sibling("rules_ratings", "check_p_low_side"),
     "power.bypass_pin_cap": _sibling("rules_ratings", "check_bypass_pin_cap"),
@@ -2171,6 +2172,8 @@ BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
                         "value.dnp_not_marked", "part.pinout_mismatch",
                         # Contributor rule (b7f4360): 0/1 on holdout4, not yet measured further.
                         "connector.usbc_cc_missing",
+                        # USB port ESD (2026-12): keyed on 14 seen boards as other:usb-esd-missing, never acceptable.
+                        "usb.esd_missing",
                         # Placement check: right about 3 in 10 times on boards whose reviewers judged
                         # placement (holdouts 3-5, 2026-11); the distance does not separate real from noise.
                         "decoupling.far"})

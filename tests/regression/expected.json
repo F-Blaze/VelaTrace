@@ -50,6 +50,17 @@
    "nets": [
     "/PCIe_PWR_EN"
    ]
+  },
+  {
+   "rule": "usb.esd_missing",
+   "refs": [
+    "J2",
+    "Conn2"
+   ],
+   "nets": [
+    "/USB2_N",
+    "/USB2_P"
+   ]
   }
  ],
  "doorlink-esp32s3-doorbell": [
@@ -163,6 +174,17 @@
    "nets": [
     "Net-(J1-VBUS)"
    ]
+  },
+  {
+   "rule": "usb.esd_missing",
+   "refs": [
+    "J1",
+    "U2"
+   ],
+   "nets": [
+    "/D+",
+    "/D-"
+   ]
   }
  ],
  "regret": [
@@ -220,16 +242,7 @@
    "nets": []
   }
  ],
- "shipometer-i2c-imu": [
-  {
-   "rule": "value.missing",
-   "refs": [
-    "J201",
-    "J301"
-   ],
-   "nets": []
-  }
- ],
+ "shipometer-i2c-imu": [],
  "stm32f407-mvcu": [
   {
    "rule": "bom.value_normalise",

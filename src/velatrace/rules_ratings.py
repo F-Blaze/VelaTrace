@@ -850,6 +850,51 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
     return findings
 
 
+# --- usb.esd_missing ----------------------------------------------------------------------------
+
+# Parts that clamp a USB data line: TVS/ESD arrays by family name, varistors, plain diodes.
+_ESD_PART = re.compile(r"TVS|ESD|USBLC|PRTR|TPD\d|PESD|SRV05|SP05|RCLAMP|IP4220|NUP\d|ESDA|LESD|D3V3|CDSOT|PGB\d|"
+                       r"CG0603|VARISTOR|ULC\d|DT104|ECMF|EMIF|SZESD", re.IGNORECASE)
+# Chargers and PD/BC1.2 controllers use D+/D- only to detect the source: no data leaves the port.
+_DETECT_ONLY = re.compile(r"BQ25|CH22\d|IP5\d|IP23|HUSB|FUSB|STUSB|SW35|CYPD|TPS25|AP43|MP26|LTC44|IP67|CH21[67]",
+                          re.IGNORECASE)
+_USB_DATA_PIN = re.compile(r"D[+-]\d?|DP\d?|DN\d?|DM\d?")
+
+
+def check_usb_esd(snapshot: DesignSnapshot) -> list[Finding]:
+    """A USB connector whose D+/D- reach a chip (directly or through a series resistor) with no ESD/TVS part on
+    either line: the port is the one place a charged cable or finger meets the board."""
+    design = _Design(snapshot)
+    findings = []
+    for conn in design.of_kind("connector"):
+        if conn.dnp or not _USB_TEXT.search(f"{conn.value} {conn.footprint}"):
+            continue
+        nets = {pin.net for pin in conn.pins if pin.net and not pin.net.startswith("unconnected-")
+                and _USB_DATA_PIN.fullmatch(_name(pin))}
+        reach = set(nets)
+        for net in nets:
+            for comp, _ in design.nodes.get(net, ()):
+                ends = two_terminal_nets(comp)
+                if design.kind[comp.reference] == "resistor" and ends and (ohms := parse_resistance(comp.value)) is not None \
+                        and ohms <= 100:
+                    reach |= set(ends)
+        parts = {comp.reference: comp for net in reach for comp, _ in design.nodes.get(net, ())
+                 if comp is not conn and not comp.dnp}
+        chips = [comp for comp in parts.values() if design.kind[comp.reference] in {"ic", "module"}]
+        if (not chips or all(_DETECT_ONLY.search(comp.value) for comp in chips)
+                or any(_ESD_PART.search(f"{comp.value} {comp.footprint}") or design.kind[comp.reference] == "diode"
+                       for comp in parts.values())):
+            continue
+        receiver = ", ".join(sorted(comp.reference for comp in chips)[:3])
+        findings.append(Finding(
+            "usb.esd_missing", Severity.INFO,
+            f"{conn.reference} USB data lines have no ESD protection", (conn.reference, *sorted(c.reference for c in chips)[:3]),
+            tuple(sorted(nets)), f"{conn.reference} D+/D- ({', '.join(sorted(nets))}) go to {receiver} with no TVS/ESD "
+            "array on either line; plugging in a charged cable discharges straight into the chip's pins.",
+            "Add a low-capacitance USB ESD array (USBLC6-2SC6, TPD2E2U06, ESD9L5.0) next to the connector."))
+    return findings
+
+
 # --- power.rail_split ---------------------------------------------------------------------------
 
 def _rail_key(net: str) -> str:

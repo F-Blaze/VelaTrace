@@ -236,7 +236,6 @@ def snapshot_leds(design: _Design) -> list[Component]:
 # Chips whose UART I/O swings to the pin named here: CH34x I/O follows VCC, FTDI I/O follows VCCIO.
 # (CP210x, whose REGIN takes 5 V, keeps its I/O at 3.3 V and is not listed.)
 _IO_FOLLOWS = ((re.compile(r"CH34\d", re.I), "VCC"), (re.compile(r"FT23\d|FT2\d\dX", re.I), "VCCIO"))
-_NOT_5V_TOLERANT = re.compile(r"ESP32|ESP8266|RP2040|RP2350|NRF5", re.I)
 
 
 def _uart_5v_into_3v3(design: _Design) -> list[Finding]:
@@ -247,20 +246,33 @@ def _uart_5v_into_3v3(design: _Design) -> list[Finding]:
         rail = next((pin.net for pattern, name in _IO_FOLLOWS if pattern.search(ic.value)
                      for pin in ic.pins if _name(pin) == name and pin.net), None)
         volts = rail_voltage(rail) if rail else None
-        if ic.dnp or volts is None or volts < Decimal("4.5"):
+        rail_pin = next((name for pattern, name in _IO_FOLLOWS if pattern.search(ic.value)), "")
+        if ic.dnp or volts is None or volts < Decimal("4.5") or any(
+                _base_type(pin) == "power_in" and _IO_SUPPLY.fullmatch(_name(pin)) and _name(pin) != rail_pin
+                for pin in ic.pins):   # a separate I/O supply pin sets the level instead
             continue
         for pin in ic.pins:
-            if _uart_dir(pin) != "TX" or not pin.net:
+            if _uart_dir(pin) != "TX" or not pin.net or _base_type(pin) != "output":
                 continue
             nets = {pin.net}
             for comp, _ in design.nodes.get(pin.net, ()):
                 ends = two_terminal_nets(comp)
-                if design.kind[comp.reference] == "resistor" and ends and (ohms := parse_resistance(comp.value)) is not None                         and ohms <= 1000:
+                if design.kind[comp.reference] == "resistor" and ends and (ohms := parse_resistance(comp.value)) is not None \
+                        and ohms <= 1000:
                     nets |= set(ends)
+            # Only series resistors may sit on the line: a divider leg, clamp diode or buffer changes the level.
+            extra = [comp for net in nets for comp, _ in design.nodes.get(net, ()) if comp is not ic
+                     and design.kind[comp.reference] not in {"ic", "module", "connector", "testpoint"}
+                     and not (design.kind[comp.reference] == "resistor" and set(two_terminal_nets(comp) or ()) <= nets)]
             victim = next(((c, p) for net in nets for c, p in design.nodes.get(net, ()) if c is not ic
-                           and design.kind[c.reference] in {"ic", "module"} and _NOT_5V_TOLERANT.search(c.value)
-                           and _uart_dir(p) == "RX"), None)
-            if victim:
+                           and design.kind[c.reference] in {"ic", "module"} and _NOT_5V_TOLERANT.search(_texts(c))
+                           and _uart_dir(p) == "RX" and _base_type(p) in {"input", "bidirectional"}), None)
+            others = {c.reference for net in nets for c, _ in design.nodes.get(net, ())
+                      if c is not ic and design.kind[c.reference] in {"ic", "module"}}
+            if victim and not extra and len(others) == 1:
+                logic = [v for v in _rails(design, victim[0], None) if v != 0]
+                if any(v is None or v > Decimal("3.6") for v in logic):
+                    continue   # the receiver runs from 5 V, or from a rail of unknown voltage
                 mcu, rx = victim
                 findings.append(Finding(
                     "logic.level_mismatch", Severity.WARNING,
@@ -275,7 +287,7 @@ def _uart_5v_into_3v3(design: _Design) -> list[Finding]:
 
 def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings = _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _uart_5v_into_3v3(design) + _hc_from_3v3(design)
+    findings = []
     for net, nodes in design.nodes.items():
         if net in design.grounds or net in design.supplies or len(nodes) != 2:
             continue
@@ -305,7 +317,10 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
                 f"which runs from {logic} ({_volts(rail_voltage(logic))}) and is not 5 V tolerant; nothing else is on "
                 f"{net}.",
                 "Add a level shifter or a resistor divider, or power the driver from 3.3 V."))
-    return findings
+    # The UART-bridge check also covers lines with a series resistor; a pair the direct check reported is not repeated.
+    reported = {finding.refs[:2] for finding in findings}
+    findings += [finding for finding in _uart_5v_into_3v3(design) if finding.refs[:2] not in reported]
+    return _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design) + findings
 
 
 # --- mosfet.gate_pulldown_missing -------------------------------------------------------------

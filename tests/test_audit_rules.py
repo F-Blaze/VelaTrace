@@ -1398,3 +1398,18 @@ def test_many_supply_pin_groups_sharing_few_capacitors():
     sparse = lambda *caps: [f for f in check_decoupling(DesignSnapshot((ic, *caps), "t")) if "supply-pin groups have no capacitor" in f.title]
     assert [f.refs for f in sparse(cap("C1", (1.0, 1.0)))] == [("U4",)]
     assert sparse(*(cap(f"C{i}", (x + 1, y + 1)) for i, (x, y) in enumerate(corners))) == []
+
+
+def test_usb_data_lines_without_esd():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_usb_esd
+    conn = Component("J1", "USB_C_Receptacle_USB2.0", "Connector_USB:USB_C_Receptacle_GCT_USB4085",
+                     (Pin("A6", "/D+", "D+"), Pin("A7", "/D-", "D-"), Pin("A4", "VBUS", "VBUS")))
+    mcu = lambda value: Component("U1", value, "", (Pin("1", "/DP", "USB_DP"), Pin("2", "/DM", "USB_DM")))
+    r = lambda ref, a, b: Component(ref, "27", "Resistor_SMD:R_0402_1005Metric", (Pin("1", a), Pin("2", b)))
+    board = lambda *extra, value="RP2040": check_usb_esd(DesignSnapshot((conn, mcu(value), r("R1", "/D+", "/DP"),
+                                                                         r("R2", "/D-", "/DM"), *extra), "t"))
+    assert [(f.rule, f.refs) for f in board()] == [("usb.esd_missing", ("J1", "U1"))]
+    esd = Component("U2", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6", (Pin("1", "/D+", "I/O1"), Pin("3", "/D-", "I/O2")))
+    assert board(esd) == []
+    assert board(value="BQ25792") == []   # a charger reads D+/D- only to detect the source
