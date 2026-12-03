@@ -2061,6 +2061,7 @@ HEAVY_RULES: dict[str, Check] = {
     "pcb.mains_spacing": _sibling("rules_copper", "check_mains_spacing"),
     "pcb.thermal_vias_missing": _sibling("rules_copper", "check_thermal_vias_missing"),
     "pcb.inner_layers_empty": _sibling("rules_copper", "check_inner_layers_empty"),
+    "pcb.fast_net_on_plane": _sibling("rules_copper", "check_fast_net_on_plane"),
 }
 
 # Extra check providers: callables (snapshot) -> list[Finding], run after RULES.

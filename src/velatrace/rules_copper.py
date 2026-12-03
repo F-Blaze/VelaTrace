@@ -485,3 +485,40 @@ def check_inner_layers_empty(snapshot: DesignSnapshot) -> list[Finding]:
         f"{' and '.join(sorted(used))}.",
         "Either pour ground/power planes on the inner layers (better return paths), or set the board to 2 layers and "
         "order it as such: a 2-layer board costs noticeably less.")]
+
+
+# --- pcb.fast_net_on_plane --------------------------------------------------------------------
+
+_PLANE_SENSITIVE = {"usb", "ethernet", "hdmi"}   # not clocks (a 32 kHz crystal is "clock"), QSPI or RF stubs
+
+
+def check_fast_net_on_plane(snapshot: DesignSnapshot) -> list[Finding]:
+    """A fast signal (USB, Ethernet, HDMI ... by name) routed on an inner layer that is a reference plane: the
+    track splits the plane the neighbouring layers' signals return through, and itself has no plane next to it."""
+    from collections import defaultdict
+    from .copper import find_high_speed
+    copper = snapshot.copper
+    if copper is None or len(copper.layers) < 4:
+        return []
+    inner = set(copper.layers[1:-1]) & set(copper.planes)
+    poured = defaultdict(set)
+    for zone in copper.zones:
+        poured[zone.layer].add(zone.net)
+    fast = find_high_speed({seg.net for seg in copper.segments if seg.net}, copper.net_classes)
+    on_plane: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for seg in copper.segments:
+        if seg.layer in inner and fast.interfaces.get(seg.net) in _PLANE_SENSITIVE and seg.net not in poured[seg.layer]:
+            on_plane[seg.layer][seg.net] += seg.length_mm
+    findings = []
+    for layer, nets in sorted(on_plane.items()):
+        nets = {net: length for net, length in nets.items() if length >= 5.0}   # a via stub is not a route
+        if not nets:
+            continue
+        shown = ", ".join(f"{net} {length:.0f} mm" for net, length in sorted(nets.items()))
+        findings.append(Finding(
+            "hs.return.no_plane", Severity.WARNING, f"Fast nets are routed on the {layer} plane layer",
+            (), tuple(sorted(nets))[:6],
+            f"{shown} run on {layer}, which is a {'/'.join(sorted(poured[layer]))[:40] or 'reference'} plane: the track cuts "
+            "the plane that the outer layers' signals return through, and the fast signal itself has no plane beside it.",
+            "Route the fast pair on an outer layer over the unbroken plane, and keep the plane layer free of tracks."))
+    return findings

@@ -225,3 +225,17 @@ def test_parts_on_only_one_side_of_schematic_and_pcb():
     copper = BoardCopper(TWO, 1.6, (), (), (), frozenset(), {}, {}, pads=tuple(pads))
     titles = sorted(f.title for f in schematic_sync(sch)(DesignSnapshot((), "pcb", copper=copper)))
     assert titles == ["1 PCB footprint is not in the schematic", "1 schematic part is not on the PCB"]
+
+
+def test_usb_routed_on_an_inner_plane_layer():
+    from velatrace.copper import FilledZone
+    from velatrace.rules_copper import check_fast_net_on_plane
+    four = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    def snap(length, net="/USB_D+"):
+        segs = (Segment(net, "In1.Cu", (0, 0), (length, 0), 0.2, length),)
+        zones = (FilledZone("GND", "In1.Cu", ((0, -5), (40, -5), (40, 5), (0, 5))),)
+        copper = BoardCopper(four, 1.6, segs, (), zones, frozenset({"In1.Cu"}), {}, {})
+        return DesignSnapshot((), "t", copper=copper)
+    assert [f.rule for f in check_fast_net_on_plane(snap(16.0))] == ["hs.return.no_plane"]
+    assert check_fast_net_on_plane(snap(1.0)) == []                       # a via stub
+    assert check_fast_net_on_plane(snap(16.0, "/LED_DATA")) == []         # not a fast net
