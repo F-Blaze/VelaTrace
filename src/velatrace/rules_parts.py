@@ -433,7 +433,7 @@ def check_nonstandard_value(snapshot: DesignSnapshot) -> list[Finding]:
 
 # --- part.pinout_mismatch ---------------------------------------------------------------------
 
-_SOT23 = re.compile(r"(?:^|:)SOT-23(?:-3)?(?:_|$)")
+_SOT23 = re.compile(r"(?:^|:)T?SOT-23(?:-3)?(?:_|$)")   # 3-pin SOT-23 / TSOT-23 (pin count is checked too)
 _SOT23_BJT = {"1": "B", "2": "E", "3": "C"}   # JEDEC TO-236 BJT pinout (BC847, MMBT3904, S8050 SOT-23 ...)
 
 
