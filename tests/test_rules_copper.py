@@ -239,3 +239,16 @@ def test_usb_routed_on_an_inner_plane_layer():
     assert [f.rule for f in check_fast_net_on_plane(snap(16.0))] == ["hs.return.no_plane"]
     assert check_fast_net_on_plane(snap(1.0)) == []                       # a via stub
     assert check_fast_net_on_plane(snap(16.0, "/LED_DATA")) == []         # not a fast net
+
+
+def test_class_d_speaker_outputs_in_thin_long_track():
+    from velatrace.rules_copper import schematic_sync
+    sch = DesignSnapshot((Component("U6", "PAM8302AAS", "", (Pin("5", "SPK_P", "VO+"), Pin("8", "SPK_N", "VO-"))),
+                          Component("J2", "Speaker", "", (Pin("1", "SPK_P"), Pin("2", "SPK_N")))), "sch")
+    def run(width, layer="In1.Cu"):
+        four = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+        segs = (Segment("SPK_P", layer, (0, 0), (35, 0), width, 35.0), Segment("SPK_N", layer, (0, 1), (35, 1), width, 35.0))
+        copper = BoardCopper(four, 1.6, segs, (), (), frozenset(), {}, {})
+        return [f for f in schematic_sync(sch)(DesignSnapshot((), "pcb", copper=copper)) if f.rule == "pcb.track_width"]
+    assert [f.refs for f in run(0.127)] == [("U6",)]
+    assert run(0.5, "F.Cu") == []

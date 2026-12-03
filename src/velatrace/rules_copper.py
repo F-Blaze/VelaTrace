@@ -284,7 +284,8 @@ def schematic_sync(schematic: DesignSnapshot):
     netlist): pads joined differently from the schematic, and resistor/capacitor/inductor values that differ."""
     def check_schematic_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
         # The sense-track check rides here because it needs pin names, which only the schematic has.
-        return _schematic_mismatch(schematic, snapshot.copper) + _sense_tracks(schematic, snapshot.copper)
+        return (_schematic_mismatch(schematic, snapshot.copper) + _sense_tracks(schematic, snapshot.copper)
+                + _speaker_tracks(schematic, snapshot.copper))
     return check_schematic_mismatch
 
 
@@ -293,6 +294,45 @@ def schematic_sync(schematic: DesignSnapshot):
 # Motor-driver current-sense pins: DRV88xx ISENA/AISEN, A49xx SENSE1, TMC2xxx BRA, L298 SENSA.
 _SENSE_PIN = re.compile(r"(?i)[AB]?ISENS?E?[AB12]?|SENSE?_?[AB12]?|BR[AB12]|SR[AB12]")
 _OHM_MM = 1.72e-5 / 0.035   # 1 oz (35 um) copper: ohms per mm of length per mm of width
+
+
+_CLASS_D = re.compile(r"(?i)PAM8\d{3}|TPA3\d{3}|TPA2\d{3}|MAX9835\d|MAX9836\d|NS4168")
+_SPEAKER_PIN = re.compile(r"V?OUT[_-]?[+-PNLR]?[+-PN]?|[LR]OUT[+-PN]?|OUT[LR][+-PN]?|VO[+-]|SPK[+-PN]?")
+
+
+def _track_ohms(segment, outer: set[str]) -> float:
+    thickness = 0.035 if segment.layer in outer else 0.0175   # 1 oz outer, 1/2 oz inner (typical stackups)
+    return 1.72e-5 * segment.length_mm / (segment.width_mm * thickness)
+
+
+def _speaker_tracks(schematic: DesignSnapshot, copper) -> list[Finding]:
+    """A class-D amplifier's speaker outputs routed in track thin and long enough to waste power: more than
+    0.15 ohm per output (about 2 % of an 8 ohm speaker each way), and no pour on the net."""
+    if copper is None or not copper.segments:
+        return []
+    outer = {copper.layers[0], copper.layers[-1]}
+    zoned = {zone.net for zone in copper.zones}
+    findings = []
+    for amp in schematic.components:
+        if amp.dnp or not _CLASS_D.search(amp.value):
+            continue
+        heavy = []
+        for pin in amp.pins:
+            if not pin.net or pin.net in zoned or not _SPEAKER_PIN.fullmatch(re.sub(r"[~{}\s]", "", pin.name.upper())):
+                continue
+            tracks = [seg for seg in copper.segments if seg.net == pin.net]
+            ohms = sum(_track_ohms(seg, outer) for seg in tracks)
+            if tracks and ohms > 0.15:
+                heavy.append((pin.net, ohms, max(seg.width_mm for seg in tracks), sum(seg.length_mm for seg in tracks)))
+        if heavy:
+            shown = "; ".join(f"{net}: up to {w:.2f} mm wide, {length:.0f} mm, about {ohms * 1000:.0f} mOhm"
+                              for net, ohms, w, length in heavy)
+            findings.append(Finding(
+                "pcb.track_width", Severity.WARNING, f"{amp.reference} ({amp.value}) speaker outputs are thin, long tracks",
+                (amp.reference,), tuple(net for net, *_ in heavy), f"{shown}. A class-D output carries the speaker current "
+                "(around 1 A peak), so this track resistance wastes power and adds to the switching loop.",
+                "Widen the speaker outputs (0.5 mm or more) and keep them short and on an outer layer."))
+    return findings
 
 
 def _sense_tracks(schematic: DesignSnapshot, copper) -> list[Finding]:
