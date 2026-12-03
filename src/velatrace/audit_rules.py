@@ -2032,6 +2032,7 @@ RULES: dict[str, Check] = {
     "part.mpn_value_mismatch": _sibling("rules_parts", "check_mpn_value_mismatch"),
     "part.footprint_kind_mismatch": _sibling("rules_parts", "check_footprint_kind_mismatch"),
     "part.polarized_symbol": _sibling("rules_parts", "check_polarized_symbol"),
+    "part.pinout_mismatch": _sibling("rules_parts", "check_pinout_mismatch"),
     "part.diode_type_mismatch": _sibling("rules_parts", "check_diode_type_mismatch"),
     "value.nonstandard": _sibling("rules_parts", "check_nonstandard_value"),
     "cap.voltage_rating": _sibling("rules_ratings", "check_cap_voltage_rating"),
@@ -2106,7 +2107,7 @@ BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
                         # Rail-name check (2026-11): not yet measured on unseen boards.
                         "power.rail_split", "connector.qwiic_pinout", "transistor.p_low_side",
                         "power.bypass_pin_cap", "protection.tvs_standoff",
-                        "value.dnp_not_marked",
+                        "value.dnp_not_marked", "part.pinout_mismatch",
                         # Contributor rule (b7f4360): 0/1 on holdout4, not yet measured further.
                         "connector.usbc_cc_missing",
                         # Placement check: right about 3 in 10 times on boards whose reviewers judged

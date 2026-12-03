@@ -1324,3 +1324,11 @@ def test_esp32_c3_boot_straps_without_pull_ups():
     pull = lambda ref, net: Component(ref, "10k", "", (Pin("1", "+3V3"), Pin("2", net)))
     assert [f.rule for f in check_strap_pins(DesignSnapshot((c3, hdr), "t"))] == ["mcu.strap_pins"]
     assert check_strap_pins(DesignSnapshot((c3, hdr, pull("R1", "/IO2"), pull("R2", "/IO8")), "t")) == []
+
+
+def test_to92_numbered_bjt_symbol_on_a_sot23_footprint():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_parts import check_pinout_mismatch
+    q = lambda names: Component("Q1", "S8050", "Package_TO_SOT_SMD:SOT-23", tuple(Pin(str(i + 1), f"/N{i}", n) for i, n in enumerate(names)))
+    assert [f.refs for f in check_pinout_mismatch(DesignSnapshot((q("EBC"),), "t"))] == [("Q1",)]
+    assert check_pinout_mismatch(DesignSnapshot((q("BEC"),), "t")) == []

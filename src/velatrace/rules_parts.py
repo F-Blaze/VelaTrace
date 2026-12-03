@@ -429,3 +429,32 @@ def check_nonstandard_value(snapshot: DesignSnapshot) -> list[Finding]:
             f"{', '.join(refs)} use {text}; the nearest E96 value is {near}.",
             f"Use {near} (or another stocked value) unless {text} was chosen deliberately."))
     return findings
+
+
+# --- part.pinout_mismatch ---------------------------------------------------------------------
+
+_SOT23 = re.compile(r"(?:^|:)SOT-23(?:-3)?(?:_|$)")
+_SOT23_BJT = {"1": "B", "2": "E", "3": "C"}   # JEDEC TO-236 BJT pinout (BC847, MMBT3904, S8050 SOT-23 ...)
+
+
+def check_pinout_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
+    """A BJT drawn with a symbol whose pin numbers follow another package (TO-92 S8050/BC547: 1=E or 1=C) on a SOT-23
+    footprint, whose pads are 1=B, 2=E, 3=C: the transistor is fitted with its pins swapped."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for comp in snapshot.components:
+        if comp.dnp or ar.part_kind(comp) != "transistor" or len(comp.pins) != 3 or not _SOT23.search(comp.footprint):
+            continue
+        names = {pin.number: re.sub(r"[~{}\s]", "", pin.name.upper())[:1] for pin in comp.pins}
+        if set(names.values()) == {"B", "E", "C"} and names != _SOT23_BJT:
+            order = " ".join(f"{n}={names[n]}" for n in sorted(names))
+            groups.setdefault((comp.value, order), []).append(comp.reference)
+    findings = []
+    for (value, order), refs in groups.items():
+        refs = sorted(refs, key=_ref_order)
+        findings.append(Finding(
+            "part.pinout_mismatch", Severity.ERROR,
+            f"{', '.join(refs[:6])} ({value}): symbol pins {order} do not match the SOT-23 pads", tuple(refs), (),
+            f"The symbol numbers its pins {order} (a TO-92 style order), but a SOT-23 BJT's pads are 1=B, 2=E, 3=C, so "
+            "the fitted transistor has base, emitter and collector swapped.",
+            "Use a symbol whose pin numbers match the SOT-23 part (e.g. Device:Q_NPN_BEC), or the TO-92 footprint."))
+    return findings
