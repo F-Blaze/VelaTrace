@@ -1350,3 +1350,15 @@ def test_value_missing_skips_empty_connectors_and_bom_excluded_parts():
     ign = Component("D9", "LED", "LED_THT:LED_D3.0mm", (Pin("1", "/B"), Pin("2", "GND")), fields={"JLCPCB_IGNORE": "true"})
     dual = Component("D8", "LED_Dual_AKA", "LED_THT:LED_D5.0mm-3", (Pin("1", "/C"), Pin("2", "GND")), fields={"Mfr Part Nr": "WP59EGW"})
     assert [f for f in check_values(DesignSnapshot((term, ign, dual), "t")) if f.rule == "value.missing"] == []
+
+
+def test_magnetic_buzzer_switched_without_a_flyback_diode():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_flyback_missing
+    bz = Component("BZ1", "Buzzer 5V HYG-8503A", "", (Pin("1", "+5V", "+"), Pin("2", "/BZ", "-")))
+    q = Component("Q1", "2N7002", "Package_TO_SOT_SMD:SOT-23", (Pin("1", "/G", "G"), Pin("2", "GND", "S"), Pin("3", "/BZ", "D")))
+    found = lambda *extra: [f.refs for f in check_flyback_missing(DesignSnapshot((bz, q, *extra), "t"))]
+    assert found() == [("BZ1", "Q1")]
+    assert found(Component("D5", "1N4148", "", (Pin("1", "+5V", "K"), Pin("2", "/BZ", "A")))) == []
+    piezo = Component("BZ1", "PS1240", "", bz.pins)
+    assert check_flyback_missing(DesignSnapshot((piezo, q), "t")) == []

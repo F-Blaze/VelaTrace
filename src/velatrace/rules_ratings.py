@@ -452,7 +452,7 @@ def _is_coil_relay(design: _Design, relay: Component) -> bool:
 
 def check_flyback_missing(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings = []
+    findings = _inductive_load_flyback(design)
     for relay in snapshot.components:
         if not _is_coil_relay(design, relay):
             continue
@@ -1011,4 +1011,45 @@ def check_reserved_pins(snapshot: DesignSnapshot) -> list[Finding]:
                 f"{'left open' if all(not p.net or p.net.startswith('unconnected-(') for p in loose) else 'not on ground'}; "
                 f"the {ic.value} datasheet says to tie its reserved pins to ground.",
                 "Connect the reserved pins to GND as the datasheet's pin table says."))
+    return findings
+
+
+# --- inductive.flyback_missing: buzzers and motors --------------------------------------------
+
+_INDUCTIVE_LOAD = re.compile(r"(?i)MAGNETIC|TRANSDUCER|HYG-|MLT-|CMT-|KLJ-|BUZZER|MOTOR|VIBRA|(?<![A-Z])ERM(?![A-Z])|SOLENOID")
+_NOT_INDUCTIVE = re.compile(r"(?i)PIEZO|PS1240|PKM|CEB-|PKLCS|SPEAKER")
+
+
+def _inductive_load_flyback(design: _Design) -> list[Finding]:
+    """A magnetic buzzer, motor, vibration motor or solenoid switched by a transistor (directly, or through a
+    resistor up to 100 ohm) with no diode across it: the coil's turn-off spike lands on the transistor."""
+    findings = []
+    for comp in design.parts.values():
+        text = f"{comp.value} {comp.footprint} {comp.fields.get('lib_id', '')}"
+        if comp.dnp or not _INDUCTIVE_LOAD.search(text) or _NOT_INDUCTIVE.search(text):
+            continue
+        nets = sorted({pin.net for pin in comp.pins if pin.net and not pin.net.startswith("unconnected-(")})
+        if len(nets) != 2 or not any(net in design.supplies for net in nets):
+            continue
+        rail = next(net for net in nets if net in design.supplies)
+        low = next(net for net in nets if net != rail)
+        switched = {low}
+        for other, _ in design.nodes.get(low, ()):
+            ends = two_terminal_nets(other)
+            if design.kind[other.reference] == "resistor" and ends and (ohms := parse_resistance(other.value)) is not None \
+                    and ohms <= 100:
+                switched |= set(ends)
+        driver = next((other for net in switched for other, _ in design.nodes.get(net, ())
+                       if design.kind[other.reference] == "transistor"), None)
+        clamped = any(design.kind[other.reference] == "diode" and {pin.net for pin in other.pins} <= set(nets) | switched
+                      and len({pin.net for pin in other.pins} & ({rail} | switched)) == 2
+                      for net in nets for other, _ in design.nodes.get(net, ()))
+        if driver and not clamped:
+            findings.append(Finding(
+                "inductive.flyback_missing", Severity.WARNING,
+                f"{comp.reference} ({comp.value}) is switched by {driver.reference} with no flyback diode",
+                (comp.reference, driver.reference), (rail, low),
+                f"{comp.reference} sits between {rail} and {low}, which {driver.reference} switches; a magnetic buzzer, "
+                "motor or solenoid is a coil, and with no diode across it the turn-off spike hits the transistor.",
+                f"Add a diode (1N4148 / SS14) across {comp.reference}, cathode to {rail}."))
     return findings
