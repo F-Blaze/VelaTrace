@@ -413,7 +413,9 @@ _SOURCE_PIN = re.compile(r"[+-]?(?:V?OUT|VO|V?BAT|SW|LX|SYS)\d*[+-]?")  # output
 _DCDC_MODULE = re.compile(r"MP1584|LM2596|LM2577|XL[46]0\d\d|MT3608|MINI.?360|DC.?DC|BUCK|BOOST|STEP.?(?:DOWN|UP)")
 # Single-gate logic and reset supervisors draw microamps; a far bypass cap is harmless (decoupling.missing still applies).
 _LOW_CURRENT_PART = re.compile(
-    r"74[A-Z]{0,5}1G\d|NC7S[A-Z]?\d|MAX8(?:09|1[012])(?!\d)|APX80[39]|TPS38\d\d|STM8(?:0\d|1\d)(?!\d)|MCP1\d\d(?!\d)")
+    r"74[A-Z]{0,5}1G\d|NC7S[A-Z]?\d|MAX8(?:09|1[012])(?!\d)|APX80[39]|TPS38\d\d|STM8(?:0\d|1\d)(?!\d)|MCP1\d\d(?!\d)|"
+    # Nano-power timers, ideal-diode controllers and small load switches (6 pins or fewer, microamps)
+    r"TPL5[01]\d0|LTC441[2-3]|TPS229\d\d")
 REGULATOR_MAX_PINS = 12  # larger parts with a power_out pin (motor drivers, PMICs) also have signal pins to decouple
 
 
@@ -454,6 +456,7 @@ _SLOW_PART = re.compile(
     # Not CAN/RS-485 transceivers: their drivers switch tens of mA onto the bus with fast edges.
     r"DS1[23]\d\d|DS32\d\d|PCF85\d\d|PCF2129|RV-?(?:3028|8803|3032)|MCP79\d{3}|M41T\d\d|"
     r"74[A-Z]{0,5}[12]G\d|NC7S[A-Z]?\d|H11L\d|6N13[5-9]|PC817|TLP\d{3}|MCP230\d\d|PCF857\d|PCA95[3-7]\d|"
+    r"(?:AT|CAT|M|BR)?24(?:C|LC|AA|FC)\d|"   # I2C EEPROMs
     r"^(?:N?AND|N?OR|XN?OR|INV|NOT|BUF)\d?$")  # a generic single gate
 SLOW_PART_NEAR_MM = 12.0
 MODULE_NEAR_MM = 12.0   # modules with built-in decoupling and regulators: the nearest capacitor may be farther
