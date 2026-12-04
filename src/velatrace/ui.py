@@ -193,9 +193,7 @@ class Settings:
     digikey_secret: str = field(default="", repr=False)
     hide_experimental: bool = False
     motion: bool = True
-    update_check: str = "ask"  # ask / yes / no: daily automatic check, opt-in
-    skipped_version: str = ""
-    last_update_check: float = 0.0
+    skipped_version: str = ""  # "Skip this version" in the updates menu; the opt-in lives in updates.py
 
     def digikey_login(self):
         return DigiKeyLogin(self.digikey_id, self.digikey_secret) if self.digikey_id and self.digikey_secret else None
@@ -650,7 +648,7 @@ class MainWindow(QMainWindow):
         self._offered_pricing = None  # fingerprint of the pricing estimate shown beside the button
         self.build_ui()
         self.apply_theme("KiCad")
-        self.update_info, self.update_checking = None, False
+        self.update_info, self.update_checking, self.update_checked_at = None, False, 0.0
         self.update_done.connect(self.update_checked)
         if demo:
             self.load_demo()
@@ -1122,32 +1120,34 @@ class MainWindow(QMainWindow):
             self.settings.save(self.config_dir / "settings.json")
 
     def open_updates(self):
-        menu = UpdatesMenu(self.bell, __version__, self.update_info, self.settings.update_check == "yes",
-                           self.update_checking, self.settings.last_update_check)
+        menu = UpdatesMenu(self.bell, __version__, self.update_info,
+                           updates.auto_check_setting(self.config_dir) is True, self.update_checking,
+                           self.update_checked_at)
         menu.check.connect(lambda: self.check_updates(manual=True))
         menu.notes.connect(self.show_release_notes)
         menu.how.connect(self.how_to_update)
         menu.release.connect(self.open_release_page)
         menu.skip.connect(self.skip_update)
-        menu.auto.connect(lambda on: self.set_update_check("yes" if on else "no"))
+        menu.auto.connect(self.set_auto_check)
         menu.pop(self.bell)
 
     def offer_update_checks(self):
-        """Once: ask before any automatic check, since VelaTrace is offline by default. Then check daily if allowed."""
-        if self.settings.update_check == "ask":
+        """Once: ask before any automatic check, since VelaTrace is offline by default. Otherwise one
+        automatic check, which updates.py skips unless the user opted in and throttles to once a day."""
+        if updates.auto_check_setting(self.config_dir) is None:
             toast = Toast(self.centralWidget(), "Check for updates automatically?",
-                          "Once a day VelaTrace would ask GitHub for its newest release. Nothing about your "
-                          "board is sent. You can change this under the bell.",
-                          [("Yes", lambda: self.set_update_check("yes")), ("No", lambda: None)])
-            toast.closed.connect(lambda _: self.settings.update_check == "ask" and self.set_update_check("no"))
+                          "Once a day VelaTrace would send one plain request to GitHub for its newest release. "
+                          "No board data is sent. You can change this under the bell.",
+                          [("Yes", lambda: self.set_auto_check(True)), ("No", lambda: None)])
+            toast.closed.connect(lambda _: updates.auto_check_setting(self.config_dir) is None
+                                 and self.set_auto_check(False))
             toast.pop()
-        elif self.settings.update_check == "yes" and time.time() - self.settings.last_update_check > 86400:
+        else:
             self.check_updates(manual=False)
 
-    def set_update_check(self, choice):
-        self.settings.update_check = choice
-        self.save_settings()
-        if choice == "yes" and time.time() - self.settings.last_update_check > 86400:
+    def set_auto_check(self, enabled):
+        updates.set_auto_check(self.config_dir, enabled)
+        if enabled:
             self.check_updates(manual=False)
 
     def check_updates(self, manual):
@@ -1157,19 +1157,20 @@ class MainWindow(QMainWindow):
 
         def run():
             try:
-                info = updates.check_for_updates(manual)
+                info = updates.check_for_updates(self.config_dir, manual)
             except Exception as exc:  # a failed check must never reach the user as a crash
-                info = dict(current=__version__, latest=None, is_newer=False, release_url=None,
-                            notes_markdown="", published_at=None, error=str(exc) or type(exc).__name__)
+                info = dict(current=__version__, latest=None, is_newer=False, release_url=None, download_url=None,
+                            notes_markdown="", published_at=None,
+                            error=f"Couldn't check for updates: {exc or type(exc).__name__}")
             self.update_done.emit(info, manual)
         threading.Thread(target=run, daemon=True, name="velatrace-update-check").start()
 
     @Slot(object, bool)
     def update_checked(self, info, manual):
         self.update_checking = False
-        self.update_info = info
-        self.settings.last_update_check = time.time()
-        self.save_settings()
+        if info is None or (info.get("error") and not manual):
+            return  # not opted in, or an automatic check failed: stay quiet
+        self.update_info, self.update_checked_at = info, time.time()
         latest = info.get("latest") or ""
         newer = bool(info.get("is_newer")) and not info.get("error")
         self.bell.set_badge(newer and latest != self.settings.skipped_version)
@@ -1177,7 +1178,7 @@ class MainWindow(QMainWindow):
             self.open_updates()  # the result shows where the check was asked for
         elif newer and latest != self.settings.skipped_version:
             Toast(self.centralWidget(), f"VelaTrace {latest} is available",
-                  f"You have {__version__}. Update through KiCad's Plugin and Content Manager.",
+                  f"You have {__version__}. Update it from KiCad's Plugin and Content Manager, or download the zip.",
                   [("How to update", self.how_to_update), ("Skip this version", self.skip_update)],
                   duration=12000).pop()
 
@@ -1197,14 +1198,21 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def how_to_update(self):
-        QMessageBox.information(self, "How to update VelaTrace",
-                                "In KiCad: Tools > Plugin and Content Manager > Installed > VelaTrace > Update, "
-                                "then Apply Pending Changes and reopen VelaTrace.\n\n"
-                                "Installed from a zip file? Download the new release zip and use Install from File.")
+        info = self.update_info or {}
+        box = QMessageBox(QMessageBox.Icon.Information, "How to update VelaTrace",
+                          f"VelaTrace {info.get('latest') or 'the newest version'} is available. Update it from "
+                          "KiCad's Plugin and Content Manager (Tools > Plugin and Content Manager > Updates), "
+                          "then reopen VelaTrace. Or download the zip and use Install from File.", parent=self)
+        download = box.addButton("Download zip", QMessageBox.ButtonRole.ActionRole)
+        download.setEnabled(bool(info.get("download_url") or info.get("release_url")))
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() is download:
+            self.open_release_page(info.get("download_url") or info.get("release_url"))
 
-    def open_release_page(self):
-        url = (self.update_info or {}).get("release_url") or ""
-        if url.startswith("https://github.com/F-Blaze/VelaTrace/"):  # only ever our own release page
+    def open_release_page(self, url=None):
+        url = url or (self.update_info or {}).get("release_url") or ""
+        if url.startswith("https://github.com/F-Blaze/VelaTrace/"):  # only ever our own release or its zip
             QDesktopServices.openUrl(QUrl(url))
 
     def skip_update(self):

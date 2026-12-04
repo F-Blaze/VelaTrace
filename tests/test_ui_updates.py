@@ -17,6 +17,7 @@ except ImportError:
     QApplication = None
 
 NEWER = dict(current="0.1.0a3", latest="0.1.0", is_newer=True, release_url="https://github.com/F-Blaze/VelaTrace/releases/tag/v0.1.0",
+             download_url="https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0/VelaTrace-v0.1.0-pcm.zip",
              notes_markdown="## Fixes\n- faster", published_at="2026-12-01T00:00:00Z", error=None)
 
 
@@ -44,20 +45,24 @@ class UpdatesUiTests(unittest.TestCase):
         return [t for t in self.window.centralWidget().findChildren(Toast) if t.isVisible()]
 
     def test_placeholder_has_the_agreed_shape_and_no_network(self):
-        info = updates.check_for_updates(manual=True)
-        self.assertEqual(set(info), {"current", "latest", "is_newer", "release_url", "notes_markdown",
-                                     "published_at", "error"})
+        folder = Path(self.temp.name)
+        self.assertIsNone(updates.auto_check_setting(folder))
+        self.assertIsNone(updates.check_for_updates(folder, manual=False))  # not opted in
+        info = updates.check_for_updates(folder, manual=True)
+        self.assertEqual(set(info), {"current", "latest", "is_newer", "release_url", "download_url",
+                                     "notes_markdown", "published_at", "error"})
         self.assertFalse(info["is_newer"])
+        updates.set_auto_check(folder, True)
+        self.assertIs(updates.auto_check_setting(folder), True)
 
     def test_opt_in_is_asked_once_and_closing_means_no(self):
         window = self.window
         window.offer_update_checks()
         toast, = self.toasts()
         toast.dismiss("close")
-        self.assertEqual(window.settings.update_check, "no")
+        self.assertIs(updates.auto_check_setting(window.config_dir), False)
         window.offer_update_checks()
         self.assertEqual(self.toasts(), [])
-        self.assertIn('"update_check": "no"', (Path(self.temp.name) / "settings.json").read_text(encoding="utf-8"))
 
     def test_yes_checks_in_the_background_and_a_newer_release_rings_the_bell(self):
         window = self.window
@@ -68,8 +73,8 @@ class UpdatesUiTests(unittest.TestCase):
             deadline = time.monotonic() + 3
             while window.update_checking and time.monotonic() < deadline:
                 self.app.processEvents()
-        check.assert_called_once_with(False)
-        self.assertEqual(window.settings.update_check, "yes")
+        check.assert_called_once_with(window.config_dir, False)
+        self.assertIs(updates.auto_check_setting(window.config_dir), True)
         self.assertTrue(window.bell.badge)
         self.assertEqual([t.accessibleName() for t in self.toasts()], ["VelaTrace 0.1.0 is available"])
 
@@ -85,14 +90,17 @@ class UpdatesUiTests(unittest.TestCase):
         self.assertFalse(window.bell.badge)
         self.assertEqual(self.toasts(), [])
 
-    def test_a_failing_check_becomes_an_error_not_a_crash(self):
+    def test_a_failing_check_is_quiet_when_automatic_and_shown_when_asked(self):
         window = self.window
-        with patch.object(updates, "check_for_updates", side_effect=OSError("offline")):
-            window.check_updates(manual=False)
-            deadline = time.monotonic() + 3
-            while window.update_checking and time.monotonic() < deadline:
-                self.app.processEvents()
-        self.assertEqual(window.update_info["error"], "offline")
+        for manual in (False, True):
+            with patch.object(updates, "check_for_updates", side_effect=OSError("offline")):
+                window.check_updates(manual=manual)
+                deadline = time.monotonic() + 3
+                while window.update_checking and time.monotonic() < deadline:
+                    self.app.processEvents()
+            if not manual:
+                self.assertIsNone(window.update_info)
+        self.assertEqual(window.update_info["error"], "Couldn't check for updates: offline")
         self.assertFalse(window.bell.badge)
 
     def test_menu_states_and_release_link_guard(self):
