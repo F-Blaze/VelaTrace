@@ -340,6 +340,8 @@ class BomPrecisionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(parse_value(text, kind).value, value)
         self.assertEqual(parse_value("100 nF 50V", "capacitor").voltage, Decimal(50))
+        self.assertEqual(parse_value("10uFx16V", "capacitor").voltage, Decimal(16))   # value x voltage
+        self.assertIsNone(parse_value("4x4", "capacitor"))
         self.assertTrue(parse_value("1k 0402 Resistor", "resistor").compatible(
             parse_value("1K 0402", "resistor")))
         for text, kind in (("4,7uF", "resistor"), ("10 V", "capacitor"), ("4k7F", "resistor"),

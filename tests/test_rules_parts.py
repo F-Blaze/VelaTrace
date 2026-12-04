@@ -446,3 +446,22 @@ def test_screw_terminal_symbol_on_pin_header_footprint_is_info():
 def test_matching_connector_symbol_and_footprint_is_quiet(lib_id, footprint):
     j = part("J1", "X", footprint, ("1", "A"), ("2", "B"), fields={"lib_id": lib_id})
     assert [f for f in rules(design(j), FP) if "screw-terminal" in f.title] == []
+
+
+@pytest.mark.parametrize("ref,value,mpn,hit", [
+    ("LDO1", "LDO_LDLN050PU33R", "LD39200DPUR", True), ("FPC3", "FPC_0545482072", "0545481072", True),
+    ("DI1", "Diode_PESD5V0U2BT-Q", "BZX84C6V2-7-F", True), ("FPC5", "FPC_0545481072", "0545481072", False),
+    ("VS3", "VS_STM1813LWX7F", "STM1813LWX7F", False), ("J2", "JST_S3B-XH-2.54", "S3B-XH-A-1(LF)(SN)", False),
+    ("BT1", "BATTERY_COIN12MM", "BAT-HLD-012-SMT", False), ("U4", "LDO_AP2112", "AP2112K-3.3TRG1", False)])
+def test_category_prefixed_value_against_the_mpn_field(ref, value, mpn, hit):
+    comp = part(ref, value, "Package_TO_SOT_SMD:SOT-23", ("1", "A"), ("2", "B"), fields={"Manufacturer_Part_Number": mpn})
+    hits = [f for f in rules(design(comp), MISMATCH) if "carries the full part number" in f.evidence]
+    assert [(f.severity, f.refs) for f in hits] == ([(Severity.WARNING, (ref,))] if hit else [])
+
+
+def test_ca45_tantalum_code_against_the_value():
+    tant = lambda value, code: part("C4", value, "Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B", ("1", "A"), ("2", "B"),
+                                    fields={"Part Number": code})
+    assert found(MISMATCH, tant("10uFx16V", "CA45-B010K107T")) == [(MISMATCH, ("C4",))]   # 107 = 100 uF
+    assert found(MISMATCH, tant("22u", "CA45-B016K226T")) == []
+

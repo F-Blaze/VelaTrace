@@ -208,6 +208,7 @@ def parse_value(text: str, kind: str) -> ParsedValue | None:
     if kind not in _UNIT or not isinstance(text, str) or len(text) > 120:
         return None
     text = re.sub(r"(?<=\d),(?=\d)", ".", text.strip())  # European decimal comma
+    text = re.sub(r"(?i)(?<=\d[pnuµμ]F)x(?=\d+(?:\.\d+)?V$)", " ", text)  # '10uFx16V': value x voltage
     # Library-style names: 'R-470R-0402', 'C-1u-0402' (kind letter, value, chip size).
     if named := _KIND_VALUE_SIZE.fullmatch(text):
         if named.group(1).upper() != _KIND_LETTER.get(kind):

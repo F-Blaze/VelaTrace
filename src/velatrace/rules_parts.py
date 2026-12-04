@@ -49,6 +49,7 @@ _SCHEMES = tuple((kind, re.compile(pattern), decode) for kind, pattern, decode i
     ("capacitor", r"G[RC]M[0-9A-Z]{3}[0-9A-Z]{2}[0-9][A-Z0-9]([0-9R]{3})[BCDFGJKMZ][A-Z0-9]{3}[A-Z]", _pf),  # Murata
     ("capacitor", r"CC\d{4}[BCDFGJKMZ][A-Z](?:X7R|X5R|X6S|X7S|NP0|NPO|C0G|Y5V)\d[A-Z]{2}([0-9R]{3})", _pf),  # Yageo CC
     ("capacitor", r"(?:MC)?\d{4}[NBXF]([0-9R]{3})[BCDFGJKMZ]\d{3}[A-Z]{2}", _pf),                 # Walsin / Multicomp
+    ("capacitor", r"CA45-?[A-EPRSTV]\d{3}[JKM]([0-9R]{3})T?", _pf),                              # CA45 tantalum
 ))
 
 
@@ -165,7 +166,16 @@ def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"{len(refs)} part{'s' if len(refs) > 1 else ''} with Value {have}; {comp.reference} field '{name}' = "
             f"'{text}' decodes to {want}.",
             f"Correct the Value to {want}, or fix the {name} field if {have} is what you want."))
-    for (value, name, text), refs in _named_differently(snapshot).items():
+    named = _named_differently(snapshot)
+    for comp, name, text in _category_value_vs_mpn(snapshot, {ref for refs in named.values() for ref in refs}):
+        findings.append(Finding(
+            "part.mpn_value_mismatch", Severity.WARNING,
+            f"{comp.reference} Value {comp.value} and {name} {text} name different parts", (comp.reference,), (),
+            f"{comp.reference} Value '{comp.value}' carries the full part number "
+            f"{_CATEGORY_PN.fullmatch(comp.value.strip()).group(2)}, but field '{name}' = '{text}' is another part "
+            "number: the schematic shows one part and the BOM orders another.",
+            f"Make the Value and {name} name the same part."))
+    for (value, name, text), refs in named.items():
         refs = tuple(sorted(refs, key=_ref_order))
         findings.append(Finding(
             "part.mpn_value_mismatch", Severity.WARNING,
@@ -201,6 +211,32 @@ def _part_digits(text: str) -> list[str]:
         if match and not _PACKAGE_WORD.fullmatch(match.group(1)):
             found.append(match.group(2))
     return found
+
+
+# Library-style values: a category word, an underscore, then the full part number (LDO_LDLN050PU33R, FPC_0545482072).
+_CATEGORY_PN = re.compile(r"([A-Za-z]{2,8})_([A-Z0-9][A-Z0-9./-]{5,})")
+
+
+def _category_value_vs_mpn(snapshot: DesignSnapshot, skip: set[str]) -> list[tuple[Component, str, str]]:
+    """Value '<Category>_<part number>' and an MPN field holding a different full part number (neither a prefix of
+    the other). Sizes and pitches ('XH-2.54', 'COIN12MM') are not part numbers and are left alone."""
+    hits = []
+    for comp in snapshot.components:
+        match = _CATEGORY_PN.fullmatch(comp.value.strip())
+        if comp.dnp or comp.reference in skip or not match or re.search(r"\d\.\d", match.group(2)):
+            continue
+        shown = re.sub(r"[^A-Z0-9]", "", match.group(2).upper())
+        letters, digits = len(re.findall(r"[A-Z]", shown)), len(re.findall(r"\d", shown))
+        if not ((letters >= 2 and digits >= 3) or (letters == 0 and digits >= 8)):
+            continue
+        mpn = next(((name, text) for name, text in _text_fields(comp, bom._MPN_FIELDS)
+                    if not re.fullmatch(r"C\d{3,}", text)), None)
+        if mpn is None:
+            continue
+        ordered = re.sub(r"[^A-Z0-9]", "", mpn[1].upper())
+        if len(ordered) >= 6 and not (shown.startswith(ordered) or ordered.startswith(shown)):
+            hits.append((comp, *mpn))
+    return hits
 
 
 def _named_differently(snapshot: DesignSnapshot) -> dict[tuple[str, str, str], list[str]]:
