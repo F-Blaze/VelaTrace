@@ -836,6 +836,40 @@ def _vdda_small(design: _Design) -> list[Finding]:
     return findings
 
 
+_LINEAR_CHARGER = re.compile(r"TP40[5-6]\d|TP4057|MCP7383[12]|LTC405[4-9]|SGM405[46]|LP4056|MAX1811", re.IGNORECASE)
+
+
+def _charger_input_small(design: _Design) -> list[Finding]:
+    """A linear Li-ion charger whose VCC net has under 1 uF to ground: the datasheets put 1-10 uF on the input, and a
+    USB cable's inductance with 100 nF alone rings well above 5 V at plug-in."""
+    findings = []
+    for ic in design.of_kind("ic"):
+        pin = next((p for p in ic.pins if re.fullmatch(r"V_?\{?(?:CC|IN|DD)\}?|IN", _name(p)) and p.net), None)
+        if ic.dnp or pin is None or not _LINEAR_CHARGER.search(ic.value) or pin.net in design.grounds:
+            continue
+        total = Decimal(0)
+        for comp, _ in design.nodes.get(pin.net, ()):
+            ends = two_terminal_nets(comp)
+            if design.kind[comp.reference] != "capacitor" or comp.dnp or not ends:
+                continue
+            value = parse_value(comp.value, "capacitor")
+            other = ends[1] if ends[0] == pin.net else ends[0]
+            if value is None or other not in design.grounds:
+                total = None   # unreadable value or a cap to an unknown net: cannot judge
+                break
+            total += value.value
+        if total is not None and total < Decimal("1e-6"):
+            findings.append(Finding(
+                "decoupling.missing", Severity.INFO,
+                f"{ic.reference} ({ic.value}) input has only {float(total) * 1e6:.2g} µF ({pin.net})",
+                (ic.reference,), (pin.net,),
+                f"{ic.reference} {_name(pin)} on {pin.net} has {float(total) * 1e6:.2g} µF to ground in all; the "
+                f"{ic.value} datasheet uses 1-10 µF at the input, and with a USB cable 100 nF alone lets the input ring "
+                "above its rating at plug-in.",
+                "Add a 4.7-10 µF ceramic capacitor from the charger's VCC pin to ground."))
+    return findings
+
+
 def _charger_bat_bare(design: _Design) -> list[Finding]:
     """A Li-ion charger's BAT pin with no capacitor on its net: every charger datasheet puts 1-10 uF there, and with
     no cell (or a cell behind a protection FET) the charger output oscillates."""
@@ -953,7 +987,8 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
         return []  # a PCB-sourced design has no pin types
     design = _Design(snapshot)
     findings = _usb_ground_open(design) + _regulator_pin_open(design) + _caps_to_nowhere(design) + _charger_bat_bare(design)
-    findings += _vdda_small(design) + _regulator_pin_small(design) + _required_pins_open(design)
+    findings += _vdda_small(design) + _charger_input_small(design) + _regulator_pin_small(design)
+    findings += _required_pins_open(design)
     findings += _internal_3v3_fights_regulator(design) + _vref_unsupplied(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:

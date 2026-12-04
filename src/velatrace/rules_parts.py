@@ -475,6 +475,12 @@ def _diode_land(snapshot: DesignSnapshot) -> list[Finding]:
 _SOT23_PART = re.compile(r"(?:2N7002|BSS138|BSS84|BSS123|AO340\d|SI230\d|DMG230\d|MMBT(?:3904|3906|2222A?|2907A?)|"
                          r"S?S8050|S?S8550|S901[2-8])(?:LT1G|LT3G|-7-F|-7|,215|TR)?")
 _SC70 = re.compile(r"(?i)SOT-?323|SC-?70|SOT-?523|SC-?89|SOT-?723|SOT-?416")
+# SOT-23 small-signal diodes (the W/J/S-suffixed SC-70/SOD versions are other part numbers), and SOT-23-6 ESD arrays.
+_SOT23_DIODE = re.compile(r"(?:BAS40(?:-0[456])?|BAT54[ACS]?|BAV99|BAW56|BAV70)(?:LT1G|-7-F|-7|,215|,235)?")
+_SOT23_6_PART = re.compile(r"USBLC6-2SC6Y?|SRV05-4(?:-P-T7)?|IP4220CZ6")
+# Footprint names that plainly give another package than SOT-23 / SOT-23-6.
+_OTHER_LAND = re.compile(r"(?i)TO-?252|D2?PAK|TO-?263|SOIC|SO-?8(?![0-9])|TSSOP|MSOP|SOD-?\d{3}|(?<![A-Z])SM[ABC](?![A-Z])|"
+                         r"DO-?214|TO-?92|TO-?220|SOT-?223|SOT-?89")
 # DO-214 TVS families: SMAJ/P4SMA/TPSMA = SMA (DO-214AC), SMBJ/P6SMB = SMB (DO-214AA), SMCJ/1.5SMC/SMDJ = SMC (DO-214AB).
 _TVS_SIZE = re.compile(r"(?:(?:\d\.\d|P\d)?(SM[ABC])J?|TP(SM[ABC])|(SMD)J)\d")
 _IPC_DIODE = re.compile(r"(?i)(?:^|:)DIO[NM]*(\d\d)\d\d")   # IPC-7351 DIOM/DIONM<body length><width>
@@ -503,6 +509,11 @@ def _discrete_package(snapshot: DesignSnapshot) -> list[Finding]:
             code = re.sub(r"\s+", "", text).upper()
             if _SOT23_PART.fullmatch(code) and (fit := _SC70.search(comp.footprint)):
                 groups.setdefault((code, "SOT-23", fit.group(0).upper()), []).append(comp.reference)
+                break
+            sot23 = "SOT-23" if (_SOT23_PART.fullmatch(code) or _SOT23_DIODE.fullmatch(code)) else \
+                "SOT-23-6" if _SOT23_6_PART.fullmatch(code) else None
+            if sot23 and (fit := _OTHER_LAND.search(comp.footprint.rpartition(":")[2])):
+                groups.setdefault((code, sot23, fit.group(0).upper()), []).append(comp.reference)
                 break
             if (match := _TVS_SIZE.match(code)) and (got := _do214(comp.footprint)):
                 want = (match.group(1) or match.group(2) or "SMC").replace("SMD", "SMC")
@@ -744,7 +755,32 @@ def check_nonstandard_value(snapshot: DesignSnapshot) -> list[Finding]:
             f"{text} is not a standard E24/E96/E192 resistor value ({', '.join(refs)})", refs, (),
             f"{', '.join(refs)} use {text}; the nearest E96 value is {near}.",
             f"Use {near} (or another stocked value) unless {text} was chosen deliberately."))
-    return findings + _field_text_as_value(snapshot)
+    return findings + _field_text_as_value(snapshot) + _impossible_chip_capacitance(snapshot)
+
+
+# MLCC chip sizes top out around 100 uF (0805) to 220 uF (1206/1210): 330 uF or more on one of these lands is a
+# unit slip (470uF written for 470pF) or a wrong footprint.
+_CHIP_CAP_LAND = re.compile(r"(?i)(?:^|:)C_(0201|0402|0603|0805|1206|1210)_")
+
+
+def _impossible_chip_capacitance(snapshot: DesignSnapshot) -> list[Finding]:
+    findings = []
+    for comp in snapshot.components:
+        land = _CHIP_CAP_LAND.search(comp.footprint)
+        if comp.dnp or not land or ar.part_kind(comp) != "capacitor":
+            continue
+        parsed = bom.parse_value(comp.value, "capacitor")
+        if parsed is None or parsed.value < Decimal("330e-6"):
+            continue
+        findings.append(Finding(
+            "value.nonstandard", Severity.WARNING,
+            f"{comp.reference} {comp.value} does not exist in a {land.group(1)} chip capacitor", (comp.reference,),
+            tuple(pin.net for pin in comp.pins if pin.net),
+            f"{comp.reference} is valued {comp.value} on {comp.footprint}. Ceramic chip capacitors in this size stop "
+            "far below that (about 100-220 uF even in 1206/1210), so the value has the wrong unit or the footprint "
+            "is wrong.",
+            "Check the intended value (pF/nF instead of uF?) or use a footprint for the capacitor type meant."))
+    return findings
 
 
 # Value fields holding other text: KiCad's SPICE model string, or a part-number label ("Part # ...", "P/N ...").

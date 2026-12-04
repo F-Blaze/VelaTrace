@@ -172,6 +172,16 @@ def test_sc70_variant_or_sot23_footprint_is_quiet(value, footprint):
 
 
 @pytest.mark.parametrize("value,footprint,hit", [
+    ("BAS40-05", "Diode_SMD:TO252__DPAK__1", True), ("BAV99", "Diode_SMD:D_SOD-123", True),
+    ("USBLC6-2SC6", "Package_SO:SOIC-8_5.3x5.3mm_P1.27mm", True), ("2N7002", "Package_TO_SOT_THT:TO-92_Inline", True),
+    ("BAS40-05", "Package_TO_SOT_SMD:SOT-23", False), ("USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6", False),
+    ("BAT54W", "Diode_SMD:D_SOD-123", False), ("BAV99", "MyLib:BAV99", False)])
+def test_sot23_part_on_another_package_footprint(value, footprint, hit):
+    hits = found(FP, part("D2", value, footprint, ("1", "A"), ("2", "K"), ("3", "K")))
+    assert bool(hits) is hit
+
+
+@pytest.mark.parametrize("value,footprint,hit", [
     ("TPSMC30CA", "Diode_SMD:DIONM5436X244N", True), ("SMBJ15A", "Diode_SMD:D_SMA", True),
     ("SMAJ5.0A", "Diode_SMD:D_SMA", False), ("P6SMB15CA", "Diode_SMD:D_SMB", False),
     ("SMCJ24A", "Diode_SMD:D_SMC", False), ("SMBJ15A", "Diode_SMD:D_SMA-SMB_Universal_Handsoldering", False)])
@@ -353,6 +363,15 @@ def test_nonstandard_quiet_for_dnp_non_resistors_and_orderable_mpn():
     assert found(NONSTD, c(value="2.73k")) == []
     assert found(NONSTD, r("R1", value="2.5k", MPN="RK73H1ETTP2501F")) == []  # orderable as given
     assert found(NONSTD, r("R1", value="2.5k", MPN="RK73H1ETTP1001F")) == [(NONSTD, ("R1",))]
+
+
+@pytest.mark.parametrize("value,footprint,hit", [
+    ("470uF", "Capacitor_SMD:C_0603_1608Metric", True), ("1000u", "Capacitor_SMD:C_1206_3216Metric", True),
+    ("100uF", "Capacitor_SMD:C_1206_3216Metric", False), ("470pF", "Capacitor_SMD:C_0603_1608Metric", False),
+    ("470uF", "Capacitor_SMD:CP_Elec_8x10", False), ("470uF", "Capacitor_Tantalum_SMD:CP_EIA-7343-31_Kemet-D", False)])
+def test_capacitance_too_large_for_a_chip_land(value, footprint, hit):
+    hits = rules(design(part("C2", value, footprint, ("1", "BP"), ("2", "GND"))), NONSTD)
+    assert [(f.severity, f.refs) for f in hits] == ([(Severity.WARNING, ("C2",))] if hit else [])
 
 
 def test_description_tolerance_is_not_a_value():

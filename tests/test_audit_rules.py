@@ -1411,6 +1411,20 @@ def test_stm32_vdda_under_1uf():
     assert vdda(cap("C34", "100n"), cap("C35", "1u")) == []
 
 
+def test_linear_charger_input_under_1uf():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_power_unconnected
+    chg = Component("U2", "TP4056", "", (Pin("4", "+5V", "V_{CC}", "power_in"), Pin("3", "GND", "GND", "power_in"),
+                                         Pin("5", "BAT", "BAT", "power_out")))
+    bat = Component("C9", "10u", "", (Pin("1", "BAT"), Pin("2", "GND")))
+    cap = lambda ref, value, b="GND": Component(ref, value, "", (Pin("1", "+5V"), Pin("2", b)))
+    small = lambda *parts: [f for f in check_power_unconnected(DesignSnapshot((chg, bat, *parts), "t"))
+                            if "input has only" in f.title]
+    assert [(f.refs, f.severity) for f in small(cap("C3", "0.1uF"))] == [(("U2",), Severity.INFO)]
+    assert small(cap("C3", "0.1uF"), cap("C1", "10u")) == []
+    assert small(cap("C3", "0.1uF"), cap("C1", "10u", b="SHIELD")) == []   # unknown return: not judged
+
+
 def test_internal_regulator_pin_under_its_datasheet_minimum():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.rules_ratings import check_power_unconnected
