@@ -413,6 +413,10 @@ def _not_a_rail(design: _Design, ic: Component, net: str, pins: list[Pin]) -> bo
 # Modules and dev boards carry their own decoupling; the caps beside them are bulk/board caps, not pin bypass.
 _BUILT_IN_DECOUPLING = re.compile(
     r"ESP32[\w-]*-(?:MINI|WROOM|WROVER)|ESP-WROOM|ESP8266MOD|(?<![A-Z])PICO(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS")
+# Development boards plugged in as a part carry their own regulator and input capacitors (Pico VSYS, Nano VIN/5V,
+# XIAO 5V): no capacitor is needed on the carrier. Bare Espressif modules are not here: Espressif asks for one.
+_DEV_BOARD = re.compile(r"(?<![A-Z])PICO(?:W|2W?|H|_?W)?(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS|D1.?MINI|"
+                        r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)")
 # Display modules (an LCD/TFT board on a header carries its own regulator and caps); IC sockets hold a target chip.
 _DISPLAY_MODULE = re.compile(r"(?<![A-Z])(?:LCD|TFT)(?![A-Z])")
 # Regulator, charger and LDO families whose pins an untyped netlist does not show as power_out.
@@ -574,9 +578,10 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
         # domains (cap to the neighbouring rail), protection ICs on a local ground (DW01 B-).
         returns = base_returns | {pin.net for pin in ic.pins if pin.net and (
             _base_type(pin) in {"power_in", "power_out"} or _GROUND.fullmatch(pin.name.upper()))}
+        dev_board = bool(_DEV_BOARD.search(f"{ic.value} {ic.footprint}".upper()))
         for net, pins in sorted(supply_pins.items()):
             if not caps.get(net):
-                if tiny or _SURGE_STOPPER.search(ic.value.upper()) or (_LOAD_SWITCH.search(ic.value.upper()) and all(
+                if tiny or dev_board or _SURGE_STOPPER.search(ic.value.upper()) or (_LOAD_SWITCH.search(ic.value.upper()) and all(
                         _OUT_PIN.fullmatch(_plain_pin(pin.name)) for pin in pins)):
                     continue  # an eFuse/load-switch output: the load's capacitors, none required at the switch
                 if not _decoupled(design, net, cap_ends, returns - {net}) and not _not_a_rail(design, ic, net, pins):

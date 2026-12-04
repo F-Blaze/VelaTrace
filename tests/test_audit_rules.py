@@ -946,6 +946,17 @@ def test_regulator_by_part_number_and_marked_up_battery_pin_drive_their_rails():
     assert "nothing on the board drives" not in found[0].evidence and "reversed cell" in found[0].evidence
 
 
+def test_plugged_in_dev_board_carries_its_own_input_caps():
+    def board(value, footprint):
+        return part("U1", value, footprint, ("39", "+5VD", "VSYS", "power_in"), ("38", "GND", "GND", "power_in"),
+                    ("1", "/TX", "GP0", "bidirectional"), ("2", "/RX", "GP1", "bidirectional"))
+    feed = part("J1", "Conn_01x02", "Connector_PinHeader_2.54mm:PinHeader_1x02", ("1", "+5VD"), ("2", "GND"))
+    assert rules(design(board("PicoW", "Library:RPi_PicoW_SMD_TH"), feed), "decoupling.missing") == []
+    assert rules(design(board("Arduino_Nano_v3.x", "Module:Arduino_Nano"), feed), "decoupling.missing") == []
+    chip = board("RP2040", "Package_DFN_QFN:QFN-56-1EP_7x7mm_P0.4mm")
+    assert [f.refs for f in rules(design(chip, feed), "decoupling.missing")] == [("U1",)]
+
+
 def test_mains_inputs_of_an_ac_dc_module_need_no_bypass_cap():
     module = part("U3", "HLK-PM01", "Converter_ACDC:HLK-PM01", ("1", "/AC/L", "AC", "power_in"),
                   ("2", "/AC/N", "AC", "power_in"), ("3", "GND", "-Vo", "power_out"), ("4", "+5V", "+Vo", "power_out"))
