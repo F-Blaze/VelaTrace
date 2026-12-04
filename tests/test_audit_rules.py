@@ -1464,6 +1464,19 @@ def test_module_and_regulator_capacitors_only_need_to_be_within_12mm():
     assert board("ESP32-S3-WROOM-1", 8.0) == []      # within 12 mm is fine for a module
 
 
+@pytest.mark.parametrize("value,distance,hit", [("ESP32-S3-WROOM-1", 28.7, True), ("ESP32-S3-WROOM-1", 8.0, False),
+                                                ("RaspberryPi_Pico", 28.7, False)])
+def test_espressif_module_on_an_rf_module_footprint_judged_on_distance(value, distance, hit):
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import check_decoupling
+    module = Component("U6", value, "RF_Module:ESP32-S3-WROOM-1", (Pin("2", "+3V3", "3V3", "power_in", (0.0, 0.0)),
+                                                                Pin("1", "GND", "GND", "power_in", (0.0, 1.0))))
+    cap = Component("C4", "10u", "Capacitor_SMD:C_0805", (Pin("1", "+3V3", position_mm=(distance, 0.0)),
+                                                         Pin("2", "GND", position_mm=(distance, 1.0))))
+    far = [f.refs for f in check_decoupling(DesignSnapshot((module, cap), "t")) if f.rule == "decoupling.far"]
+    assert far == ([("U6", "C4")] if hit else [])
+
+
 def test_required_supply_pins_left_open():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.rules_ratings import check_power_unconnected

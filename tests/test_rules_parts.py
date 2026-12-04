@@ -485,3 +485,15 @@ def test_relay_value_and_footprint_from_different_makers(value, footprint, hit):
 def test_axial_rectifier_name_on_a_do214_land(value, footprint, fields, hit):
     diode = part("D1", value, footprint, ("1", "K"), ("2", "A"), fields=fields)
     assert bool([f for f in rules(design(diode), MISMATCH) if "on an SM" in f.title]) is hit
+
+
+@pytest.mark.parametrize("bridge,diode,hit", [("L298N", "1N4007", True), ("L298N", "UF4007", False),
+                                              ("L293D", "1N4007", False), ("L298N", "SS34", False)])
+def test_bare_h_bridge_with_standard_recovery_clamps(bridge, diode, hit):
+    u5 = part("U5", bridge, "Package_TO_SOT_THT:TO-220-15_P2.54x2.54mm_StaggerOdd_Lead4.58mm_Vertical",
+              ("2", "OUT_A", "OUT1"), ("3", "OUT_B", "OUT2"), ("4", "VM", "Vs", "power_in"), ("8", "GND", "GND", "power_in"))
+    clamps = [part(f"D{n}", diode, "Diode_THT:D_DO-41_SOD81_P10.16mm_Horizontal", ("1", "VM" if n % 2 else net), ("2", net if n % 2 else "GND"))
+              for n, net in ((3, "OUT_A"), (4, "OUT_A"), (5, "OUT_B"), (6, "OUT_B"))]
+    hits = [f for f in rules(design(u5, *clamps), "part.diode_type_mismatch") if "output clamps" in f.title]
+    assert [(f.severity, f.refs) for f in hits] == ([(Severity.INFO, ("U5", "D3", "D4", "D5", "D6"))] if hit else [])
+

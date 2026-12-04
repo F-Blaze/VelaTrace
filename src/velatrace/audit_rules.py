@@ -630,6 +630,38 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
             f"Add a capacitor from {net} to {ground} next to each supply pin: 100 nF for logic "
             "ICs; regulators need the datasheet value (often 1–10 µF).",
             PASSIVE_USD * len(refs)))
+    return findings + _espressif_module_far(design, caps)
+
+
+# Espressif's module hardware-design guidelines place the 10 uF + 100 nF at the module's 3V3 pin; the module's
+# internal decoupling does not cover a long supply trace. Development boards (DevKitC, D1 mini) are not matched.
+_ESPRESSIF_MODULE = re.compile(r"ESP32(?:-[A-Z]\d)?-(?:WROOM|WROVER|MINI)|ESP-(?:12[EFS]?|07S?|WROOM)")
+
+
+def _espressif_module_far(design: _Design, caps: dict[str, list[Component]]) -> list[Finding]:
+    findings = []
+    for module in design.of_kind("module"):
+        if module.dnp or not _ESPRESSIF_MODULE.search(module.value.upper()):
+            continue
+        for net, pins in sorted(_supply_pins(design, module).items()):
+            points = [pin.position_mm for pin in module.pins if pin.net == net and pin.position_mm]
+            distances = [(dist(a, pad.position_mm), cap.reference) for cap in caps.get(net, ())
+                         for pad in cap.pins if pad.net == net and pad.position_mm for a in points]
+            if not distances:
+                continue
+            nearest, ref = min(distances)
+            if nearest <= MODULE_NEAR_MM or _rc_filtered(design, net) or _well_decoupled_rail(design, net, caps[net]):
+                continue
+            findings.append(Finding(
+                "decoupling.far", Severity.WARNING,
+                f"{module.reference}'s nearest {net} capacitor ({ref}) is {nearest:.1f} mm away",
+                (module.reference, ref), (net,),
+                f"{module.reference} ({module.value}) {', '.join(_pin_text(pin) for pin in pins)} on {net}; the closest "
+                f"capacitor to ground is {ref} at {nearest:.1f} mm (pad to pad, current placement). Espressif's "
+                "module design guidelines place the supply capacitors at the module's 3V3 pin to absorb the radio's "
+                "current bursts.",
+                f"Place a 10 uF and a 100 nF from {net} to ground next to {module.reference} "
+                f"{_pin_text(pins[0])}, with a short path to ground."))
     return findings
 
 

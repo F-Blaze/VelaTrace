@@ -809,6 +809,40 @@ def check_diode_type_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"{comp.reference} is drawn as a {drawn} diode but {comp.value} is {actual}", (comp.reference,), (),
             f"{comp.reference} uses symbol {lib_id} with value {comp.value}.",
             f"Use the symbol that matches {comp.value}, or change the value to the {drawn} part you meant."))
+    return findings + _slow_bridge_clamps(snapshot)
+
+
+# Bipolar H-bridges without internal clamp diodes; their datasheets ask for fast-recovery (trr <= 200 ns) diodes from
+# each output to the motor supply and to ground. L293D/L6203 have the diodes built in and are not listed.
+_BARE_BRIDGE = re.compile(r"L298[NP]?|L293[BE]?")
+_STANDARD_RECOVERY = re.compile(r"(?:1N400[1-7]|1N540[0-8])" + _SUFFIX)
+
+
+def _slow_bridge_clamps(snapshot: DesignSnapshot) -> list[Finding]:
+    conn = snapshot.connectivity()
+    comps = {comp.reference: comp for comp in snapshot.components}
+    findings = []
+    for bridge in snapshot.components:
+        if bridge.dnp or not _BARE_BRIDGE.fullmatch(re.sub(r"\s+", "", bridge.value).upper()):
+            continue
+        outputs = {pin.net for pin in bridge.pins if pin.net
+                   and re.fullmatch(r"OUT(?:PUT)?_?\d|\dY", re.sub(r"[~{}\s]", "", pin.name).upper())}
+        slow = sorted({ref for net in outputs for ref, _ in conn.get(net, ())
+                       if ref in comps and not comps[ref].dnp and ar.part_kind(comps[ref]) == "diode"
+                       and _STANDARD_RECOVERY.fullmatch(re.sub(r"\s+", "", comps[ref].value).upper())}, key=_ref_order)
+        if not slow:
+            continue
+        values = sorted({comps[ref].value.strip() for ref in slow})
+        findings.append(Finding(
+            "part.diode_type_mismatch", Severity.INFO,
+            f"{bridge.reference} {bridge.value} output clamps {', '.join(slow[:6])} are standard-recovery {', '.join(values)}",
+            (bridge.reference, *slow), tuple(sorted(outputs)),
+            f"{', '.join(slow)} ({', '.join(values)}) clamp the outputs of {bridge.reference} ({bridge.value}). "
+            f"{', '.join(values)} {'is a' if len(values) == 1 else 'are'} standard-recovery rectifier"
+            f"{'' if len(values) == 1 else 's'} (trr in microseconds); the {bridge.value} datasheet asks for "
+            "fast-recovery diodes (trr <= 200 ns). Under PWM the slow diodes conduct reverse current at every edge, "
+            "which heats the bridge and diodes and adds switching spikes.",
+            "Use fast-recovery or Schottky diodes rated for the motor voltage and current (e.g. UF4004, FR107, SS34)."))
     return findings
 
 
