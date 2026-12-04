@@ -16,13 +16,14 @@ import time
 import uuid
 from queue import Queue
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot, QStandardPaths, QTimer
-from PySide6.QtGui import QCursor, QColor, QPainter, QPen, QFontDatabase, QKeySequence, QPalette, QShortcut
+from PySide6.QtCore import Qt, QThread, Signal, Slot, QStandardPaths, QTimer, QUrl
+from PySide6.QtGui import (QCursor, QColor, QDesktopServices, QPainter, QPen, QFontDatabase, QKeySequence, QPalette,
+                           QShortcut)
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QToolTip,
-    QTextEdit, QVBoxLayout, QWidget,
+    QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from .audit import AuditSession, AuditStage, require_connectivity
@@ -58,6 +59,8 @@ from .write_safety import BoardSafety, SafeBoardWriter
 from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
                          paint_dot_grid, reveal, set_motion)
 from .ui_micro import GlideSelect, LatticeLoader
+from .ui_updates import BellButton, Toast, UpdatesMenu
+from . import updates
 from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
 
 BUCKET_COLORS = {"critical": "#F87171", "important": "#FBBF24",
@@ -190,6 +193,7 @@ class Settings:
     digikey_secret: str = field(default="", repr=False)
     hide_experimental: bool = False
     motion: bool = True
+    skipped_version: str = ""  # "Skip this version" in the updates menu; the opt-in lives in updates.py
 
     def digikey_login(self):
         return DigiKeyLogin(self.digikey_id, self.digikey_secret) if self.digikey_id and self.digikey_secret else None
@@ -584,6 +588,7 @@ EXPLAIN = "Explain with AI"
 
 class MainWindow(QMainWindow):
     call_on_ui = Signal(object)  # a worker's question to the user; see on_ui_thread
+    update_done = Signal(object, bool)  # (check_for_updates result, manual)
 
     def __init__(self, *, demo=False, config_dir=None):
         super().__init__()
@@ -643,9 +648,12 @@ class MainWindow(QMainWindow):
         self._offered_pricing = None  # fingerprint of the pricing estimate shown beside the button
         self.build_ui()
         self.apply_theme("KiCad")
+        self.update_info, self.update_checking, self.update_checked_at = None, False, 0.0
+        self.update_done.connect(self.update_checked)
         if demo:
             self.load_demo()
         else:
+            QTimer.singleShot(1500, self.offer_update_checks)
             # Verify the built-in router quietly; no dialog stands between launch
             # and the audit, which needs no setup at all.
             QTimer.singleShot(0, lambda: self.apply_settings(self.settings, save=False))
@@ -678,6 +686,9 @@ class MainWindow(QMainWindow):
         self.setup_button = tip(QPushButton("Setup"), "Router paths and AI provider")
         self.setup_button.clicked.connect(self.configure)
         header.addWidget(self.setup_button)
+        self.bell = tip(BellButton(), "Updates and release notes")
+        self.bell.clicked.connect(self.open_updates)
+        header.addWidget(self.bell)
         layout.addLayout(header)
         self.banner = label(muted=True)
         self.banner.hide()
@@ -1103,6 +1114,111 @@ class MainWindow(QMainWindow):
         self.usage_label.setText(f"Tokens: {incoming} in · {outgoing} out{calls}")
         self.usage_label.setToolTip(f"Current response · {usage.text_characters} characters received · {usage.source}")
         self.usage_label.show()
+
+    def save_settings(self):
+        if not self.demo:
+            self.settings.save(self.config_dir / "settings.json")
+
+    def open_updates(self):
+        menu = UpdatesMenu(self.bell, __version__, self.update_info,
+                           updates.auto_check_setting(self.config_dir) is True, self.update_checking,
+                           self.update_checked_at)
+        menu.check.connect(lambda: self.check_updates(manual=True))
+        menu.notes.connect(self.show_release_notes)
+        menu.how.connect(self.how_to_update)
+        menu.release.connect(self.open_release_page)
+        menu.skip.connect(self.skip_update)
+        menu.auto.connect(self.set_auto_check)
+        menu.pop(self.bell)
+
+    def offer_update_checks(self):
+        """Once: ask before any automatic check, since VelaTrace is offline by default. Otherwise one
+        automatic check, which updates.py skips unless the user opted in and throttles to once a day."""
+        if updates.auto_check_setting(self.config_dir) is None:
+            toast = Toast(self.centralWidget(), "Check for updates automatically?",
+                          "Once a day VelaTrace would send one plain request to GitHub for its newest release. "
+                          "No board data is sent. You can change this under the bell.",
+                          [("Yes", lambda: self.set_auto_check(True)), ("No", lambda: None)])
+            toast.closed.connect(lambda _: updates.auto_check_setting(self.config_dir) is None
+                                 and self.set_auto_check(False))
+            toast.pop()
+        else:
+            self.check_updates(manual=False)
+
+    def set_auto_check(self, enabled):
+        updates.set_auto_check(self.config_dir, enabled)
+        if enabled:
+            self.check_updates(manual=False)
+
+    def check_updates(self, manual):
+        if self.update_checking:
+            return
+        self.update_checking = True
+
+        def run():
+            try:
+                info = updates.check_for_updates(self.config_dir, manual)
+            except Exception as exc:  # a failed check must never reach the user as a crash
+                info = dict(current=__version__, latest=None, is_newer=False, release_url=None, download_url=None,
+                            notes_markdown="", published_at=None,
+                            error=f"Couldn't check for updates: {exc or type(exc).__name__}")
+            self.update_done.emit(info, manual)
+        threading.Thread(target=run, daemon=True, name="velatrace-update-check").start()
+
+    @Slot(object, bool)
+    def update_checked(self, info, manual):
+        self.update_checking = False
+        if info is None or (info.get("error") and not manual):
+            return  # not opted in, or an automatic check failed: stay quiet
+        self.update_info, self.update_checked_at = info, time.time()
+        latest = info.get("latest") or ""
+        newer = bool(info.get("is_newer")) and not info.get("error")
+        self.bell.set_badge(newer and latest != self.settings.skipped_version)
+        if manual:
+            self.open_updates()  # the result shows where the check was asked for
+        elif newer and latest != self.settings.skipped_version:
+            Toast(self.centralWidget(), f"VelaTrace {latest} is available",
+                  f"You have {__version__}. Update it from KiCad's Plugin and Content Manager, or download the zip.",
+                  [("How to update", self.how_to_update), ("Skip this version", self.skip_update)],
+                  duration=12000).pop()
+
+    def show_release_notes(self):
+        info = self.update_info or {}
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"What's new in VelaTrace {info.get('latest') or ''}".strip())
+        dialog.resize(520, 460)
+        box = QVBoxLayout(dialog)
+        notes = QTextBrowser()
+        notes.setOpenExternalLinks(True)
+        notes.setMarkdown(info.get("notes_markdown") or "No release notes.")
+        box.addWidget(notes)
+        close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        close.rejected.connect(dialog.reject)
+        box.addWidget(close)
+        dialog.exec()
+
+    def how_to_update(self):
+        info = self.update_info or {}
+        box = QMessageBox(QMessageBox.Icon.Information, "How to update VelaTrace",
+                          f"VelaTrace {info.get('latest') or 'the newest version'} is available. Update it from "
+                          "KiCad's Plugin and Content Manager (Tools > Plugin and Content Manager > Updates), "
+                          "then reopen VelaTrace. Or download the zip and use Install from File.", parent=self)
+        download = box.addButton("Download zip", QMessageBox.ButtonRole.ActionRole)
+        download.setEnabled(bool(info.get("download_url") or info.get("release_url")))
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() is download:
+            self.open_release_page(info.get("download_url") or info.get("release_url"))
+
+    def open_release_page(self, url=None):
+        url = url or (self.update_info or {}).get("release_url") or ""
+        if url.startswith("https://github.com/F-Blaze/VelaTrace/"):  # only ever our own release or its zip
+            QDesktopServices.openUrl(QUrl(url))
+
+    def skip_update(self):
+        self.settings.skipped_version = (self.update_info or {}).get("latest") or ""
+        self.save_settings()
+        self.bell.set_badge(False)
 
     def configure(self):
         dialog = SettingsDialog(self.settings, self)
