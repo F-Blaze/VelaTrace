@@ -5,6 +5,7 @@ VelaTrace has no backend and no telemetry. It is offline by default: network use
 - **Optional AI provider calls** (**Explain with AI**): go only to the HTTPS endpoint you configure, using your own API key.
 - **Optional JLCPCB parts-list download** (BOM Basic/Extended hints): a one-off download of a public CSV from a third-party GitHub Pages site, which can see your IP address and user agent. See [BOM](bom.md) for sources and licence status.
 - **Optional provider-side search** (for example Groq search, which uses Tavily): processed by the provider and its search services outside the plugin, under their terms.
+- **Optional update check** (the bell in the window): off until you say yes (automatic checks then run at most once a day), or when you click **Check for updates**. It is one plain HTTPS `GET` of `https://api.github.com/repos/F-Blaze/VelaTrace/releases` with a fixed `VelaTrace-update-check` User-Agent. No cookies, account, installation ID, version number or board data are sent; GitHub sees your IP address and that request. Nothing is downloaded or installed: updating stays with KiCad's Plugin and Content Manager.
 - **Installation downloads** (the plugin source and Python packages) are separate from runtime activity.
 
 VelaTrace connects to KiCad through local IPC. Routing (Vela-routing) runs inside the plugin's own Python process and makes no network requests.
