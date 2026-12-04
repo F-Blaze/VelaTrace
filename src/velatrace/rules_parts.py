@@ -184,7 +184,8 @@ def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             "and the BOM orders another.",
             f"Make the Value and {name} name the same part (or note the substitute on purpose)."))
     findings += (_type_mismatch(snapshot) + _coded_mismatch(snapshot) + _case_too_small(snapshot)
-                 + _voltage_code_mismatch(snapshot) + _regulator_suffix(snapshot) + _relay_maker(snapshot))
+                 + _voltage_code_mismatch(snapshot) + _regulator_suffix(snapshot) + _relay_maker(snapshot)
+                 + _axial_rectifier_on_smd(snapshot))
     for comp, name, text in package:
         chip = ar.part_kind(comp) in {"resistor", "capacitor"}
         thing = "a surface-mount chip part" if chip else "a surface-mount (DPAK/D2PAK) regulator"
@@ -438,6 +439,35 @@ def _relay_maker(snapshot: DesignSnapshot) -> list[Finding]:
         "share a pin layout, so the ordered part may not fit or may be wired to the wrong pins.",
         f"Use the {maker} relay's footprint, or change the Value to the {land} relay the board is laid out for.")
         for (value, maker, land), refs in groups.items()]
+
+
+# Rectifiers sold under these bare names are the DO-41 / DO-201 axial parts; the DO-214 versions carry other names
+# (M7, S1M, RS1M, ...) or a maker suffix. Only parts with no ordering code are checked: LCSC lists some SMA
+# rectifiers as 1N400xG, so a code can make the bare name orderable on SMA.
+_AXIAL_RECTIFIER = re.compile(r"1N400[1-7]|1N540[0-8]|FR(?:10|15|20|30)[1-7]|UF400[1-7]|UF540[0-8]|HER10[1-8]")
+
+
+def _axial_rectifier_on_smd(snapshot: DesignSnapshot) -> list[Finding]:
+    groups: dict[str, list[str]] = {}
+    for comp in snapshot.components:
+        value = re.sub(r"\s+", "", comp.value).upper()
+        if comp.dnp or not _AXIAL_RECTIFIER.fullmatch(value) or not (land := _do214(comp.footprint)):
+            continue
+        if bom.lcsc_code(comp) or any(re.sub(r"\s+", "", text).upper() != value
+                                      for _, text in _text_fields(comp, _PART_FIELDS)):
+            continue
+        groups.setdefault(land, []).append(comp.reference)
+    findings = []
+    for land, refs in groups.items():
+        refs = sorted(refs, key=_ref_order)
+        names = sorted({re.sub(r"\s+", "", c.value).upper() for c in snapshot.components if c.reference in refs})
+        findings.append(Finding(
+            "part.mpn_value_mismatch", Severity.WARNING,
+            f"{', '.join(refs[:6])}: {', '.join(names)} on an {land} footprint", tuple(refs), (),
+            f"{', '.join(names)} name axial (DO-41 class) through-hole rectifiers, but the footprint is an {land} land "
+            "and no part number says which surface-mount part to order.",
+            f"Put the {land} part's name or part number in the Value (for 1N4007: M7 or S1M), or use an axial footprint."))
+    return findings
 
 
 def _ref_order(ref: str) -> tuple[str, int]:

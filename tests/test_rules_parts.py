@@ -473,3 +473,15 @@ def test_ca45_tantalum_code_against_the_value():
 def test_relay_value_and_footprint_from_different_makers(value, footprint, hit):
     relay = part("K1", value, footprint, ("1", "A"), ("2", "B"))
     assert bool([f for f in rules(design(relay), MISMATCH) if "relay footprint" in f.title]) is hit
+
+
+@pytest.mark.parametrize("value,footprint,fields,hit", [
+    ("1N4007", "Diode_SMD:D_SMA", {}, True), ("FR107", "Diode_SMD:D_SMA_Handsoldering", {}, True),
+    ("1N4007", "Diode_SMD:D_SMA", {"MPN": "1N4007"}, True),
+    ("1N4004", "Diode_SMD:D_SMA", {"LCSC": "C433394"}, False),        # LCSC sells 1N4004G in SMA
+    ("1N4007", "Diode_SMD:D_SMA", {"MPN": "M7"}, False), ("M7", "Diode_SMD:D_SMA", {}, False),
+    ("1N4007", "Diode_THT:D_DO-41_SOD81_P10.16mm_Horizontal", {}, False),
+    ("1N4007", "Diode_SMD:D_SOD-123F", {}, False), ("1N4148", "Diode_SMD:D_SMA", {}, False)])
+def test_axial_rectifier_name_on_a_do214_land(value, footprint, fields, hit):
+    diode = part("D1", value, footprint, ("1", "K"), ("2", "A"), fields=fields)
+    assert bool([f for f in rules(design(diode), MISMATCH) if "on an SM" in f.title]) is hit
