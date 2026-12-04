@@ -411,3 +411,19 @@ def test_microchip_package_suffix_against_footprint(value, footprint, hit):
                                                  ("470uF", "Capacitor_SMD:CP_Elec_8x10", False)])
 def test_capacitance_too_large_for_the_case(value, footprint, hit):
     assert bool(rules(design(c("C2", value, footprint)), "part.mpn_value_mismatch")) is hit
+
+
+def test_screw_terminal_symbol_on_pin_header_footprint_is_info():
+    j2 = part("J2", "Screw_Terminal_01x04", "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical",
+              ("1", "A"), ("2", "B"), fields={"lib_id": "Connector:Screw_Terminal_01x04"})
+    hits = [f for f in rules(design(j2), FP) if "screw-terminal" in f.title]
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("J2",))]
+
+
+@pytest.mark.parametrize("lib_id,footprint", [
+    ("Connector:Screw_Terminal_01x02", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2_1x02_P5.00mm_Horizontal"),
+    ("Connector:Conn_01x02_Pin", "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2_1x02_P5.00mm_Horizontal"),
+    ("Connector:Conn_01x02_Pin", "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical")])
+def test_matching_connector_symbol_and_footprint_is_quiet(lib_id, footprint):
+    j = part("J1", "X", footprint, ("1", "A"), ("2", "B"), fields={"lib_id": lib_id})
+    assert [f for f in rules(design(j), FP) if "screw-terminal" in f.title] == []

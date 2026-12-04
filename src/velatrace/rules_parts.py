@@ -415,7 +415,21 @@ def check_footprint_kind_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             "; ".join(f"{comp.reference} ({comp.value}) uses {comp.footprint}" for comp in comps),
             f"Check whether the symbol or the footprint is wrong and assign a {kind} footprint."))
     return (findings + _diode_land(snapshot) + _package_size_mismatch(snapshot) + _antenna_variant(snapshot)
-            + _discrete_package(snapshot))
+            + _discrete_package(snapshot) + _terminal_on_header(snapshot))
+
+
+def _terminal_on_header(snapshot: DesignSnapshot) -> list[Finding]:
+    """A screw-terminal symbol given a pin-header or socket footprint: the BOM and the board disagree on the part."""
+    hits = [comp for comp in snapshot.components
+            if not comp.dnp and re.fullmatch(r"Connector:Screw_Terminal_\d\dx\d\d\w*", comp.fields.get("lib_id", ""))
+            and re.search(r"(?i)(?:^|:)Pin(?:Header|Socket)_", comp.footprint)]
+    refs = tuple(sorted((comp.reference for comp in hits), key=_ref_order))
+    return [Finding(
+        "part.footprint_kind_mismatch", Severity.INFO,
+        f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: screw-terminal symbol on a pin-header footprint",
+        refs, (), "; ".join(f"{comp.reference} ({comp.value}) uses {comp.footprint}" for comp in hits[:6])
+        + ". The symbol orders a screw terminal but the board has header pads, so one of them is wrong.",
+        "Use a pin-header symbol (Conn_01xNN) if a header is meant, or a terminal-block footprint.")] if hits else []
 
 
 # Symbols that are plainly a resistor, capacitor, inductor or fuse (KiCad Device library), by lib_id.
