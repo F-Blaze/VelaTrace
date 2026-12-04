@@ -1246,6 +1246,41 @@ def _stm32f1_boot1_open(design: _Design, ic: Component) -> list[Finding]:
         "Pull PB2/BOOT1 down (10k to ground).")]
 
 
+_FIXED_DIR_TRANSLATOR = re.compile(r"74(?:LVC|AVC|ALVC|AXC|LV)\d*T(?:45|245)|74LVC4245")  # not LVCH: bus hold
+
+
+def _translator_inputs_open(design: _Design, ic: Component, family: str) -> list[Finding]:
+    """Dual-supply bus transceiver (74xxT45 / xT245 / LVC4245) with its single DIR pin tied to a rail: the port on
+    the input side then has CMOS inputs, and the datasheets ask for unused ones to be tied high or low."""
+    if not _FIXED_DIR_TRANSLATOR.search(family):
+        return []
+    names = {pin: re.sub(r"[~{}\s]", "", pin.name.upper()) for pin in ic.pins}
+    dirs = [pin for pin in ic.pins if names[pin].startswith("DIR")]
+    if len(dirs) != 1 or not dirs[0].net:
+        return []
+    enables = [pin for pin in ic.pins if re.fullmatch(r"OE|/?OE\d*|NOE", names[pin])]
+    if any(pin.net in design.supplies for pin in enables):
+        return []  # outputs disabled for good: nothing is translated
+    if dirs[0].net in design.grounds:
+        side = "B"
+    elif dirs[0].net in design.supplies:
+        side = "A"
+    else:
+        return []
+    open_pins = [pin for pin in ic.pins if re.fullmatch(side + r"\d*", names[pin])
+                 and (not pin.net or _open_net(design, ic, pin))]
+    if not open_pins:
+        return []
+    return [Finding(
+        "pin.input_floating", Severity.INFO,
+        f"{ic.reference} unused {side}-side inputs left open ({', '.join(pin.name for pin in open_pins)})",
+        (ic.reference,), tuple(pin.net for pin in open_pins if pin.net),
+        f"{ic.reference} ({ic.value}) DIR is tied to {dirs[0].net}, so the {side} port is the input side, but "
+        f"{', '.join(_pin_text(pin) for pin in open_pins)} {'is' if len(open_pins) == 1 else 'are'} open. These are "
+        "CMOS inputs with no bus hold; floating, they can sit mid-rail and draw extra supply current.",
+        f"Tie the unused {side}-side inputs to ground or to that port's VCC, as the datasheet asks.")]
+
+
 def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Finding]:
     findings = []
     for part_re, pin_re, why, fix in _MUST_TIE:
@@ -1279,6 +1314,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
         opamp = bool(_OPAMP_PART.search(family))
         findings += _flagged_must_tie(design, ic, family)
+        findings += _translator_inputs_open(design, ic, family)
         findings += _stm32f1_boot1_open(design, ic)
         spare = [pin for pin in ic.pins if _unused_amp_input(pin, opamp) and _open_net(design, ic, pin)]
         if spare:

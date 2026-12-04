@@ -1686,6 +1686,33 @@ def test_efuse_pgth_left_open_is_info():
     assert [f.refs for f in rules(design(efuse), "pin.input_floating") if "left open" in f.title] == [("U3",)]
 
 
+def _translator(dir_net, oe_net="GND", value="SN74LVC8T245PWR"):
+    pins = [("1", "+1V8", "VCCA", "power_in"), ("24", "+3V3", "VCCB", "power_in"), ("12", "GND", "GND", "power_in"),
+            ("2", dir_net, "DIR", "input"), ("22", oe_net, "~{OE}", "input"),
+            ("3", "D0", "A1", "bidirectional"), ("6", "unconnected-(U3-A4-Pad6)", "A4", "bidirectional"),
+            ("21", "Q0", "B1", "bidirectional"), ("18", "unconnected-(U3-B4-Pad18)", "B4", "bidirectional")]
+    u3 = part("U3", value, "Package_SO:TSSOP-24_4.4x7.8mm_P0.65mm", *pins)
+    mcu = part("U1", "STM32G0", "Package_QFP:LQFP-48", ("1", "D0"), ("2", "+1V8", "VDD", "power_in"))
+    conn = part("J1", "Conn_01x02", "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical", ("1", "Q0"), ("2", "GND"))
+    return design(u3, mcu, conn)
+
+
+def test_fixed_direction_translator_with_open_input_side_is_info():
+    hits = [f for f in rules(_translator("+1V8"), "pin.input_floating") if "inputs left open" in f.title]
+    assert [(f.refs, f.severity) for f in hits] == [(("U3",), Severity.INFO)]
+    assert "A4" in hits[0].title and "B4" not in hits[0].title
+    hits = [f for f in rules(_translator("GND"), "pin.input_floating") if "inputs left open" in f.title]
+    assert "B4" in hits[0].title and "A4" not in hits[0].title
+
+
+def test_translator_quiet_when_driven_dir_disabled_or_bus_hold():
+    assert not [f for f in rules(_translator("DIR_CTL"), "pin.input_floating") if "inputs left open" in f.title]
+    assert not [f for f in rules(_translator("+1V8", oe_net="+3V3"), "pin.input_floating")
+                if "inputs left open" in f.title]
+    assert not [f for f in rules(_translator("+1V8", value="SN74LVCH8T245"), "pin.input_floating")
+                if "inputs left open" in f.title]
+
+
 def _c3(io8_parts, io2_parts):
     mod = part("U3", "ESP32-C3-WROOM-02-H4", "RF_Module:ESP32-C3-WROOM-02", ("1", "+3V3", "3V3", "power_in"),
                ("9", "GND", "GND", "power_in"), ("7", "IO8", "IO8", "bidirectional"), ("16", "IO2", "IO2", "bidirectional"))
