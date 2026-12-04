@@ -230,10 +230,37 @@ _BOOT_PIN = re.compile(r"BST\d?|BOOT|BOOTSTRAP|CB|BS|BTST|BOOTCAP")
 _SWITCH_PIN = re.compile(r"SW\d?|LX\d?|PH|PHASE\d?|SWITCH\d?|SW_?[A-D]")
 
 
+# Gate-driver charge pumps (TMC22xx CPO/CPI, DRV88xx CP1/CP2, DRV83xx CPH/CPL) need a flying capacitor across the pair.
+_FLYING_PAIRS = (("CPO", "CPI"), ("CP1", "CP2"), ("CPH", "CPL"))
+
+
+def _flying_caps_missing(design) -> list[Finding]:
+    findings = []
+    for ic in design.of_kind("ic"):
+        pins = {_name(pin): pin for pin in ic.pins}
+        for a, b in _FLYING_PAIRS:
+            if ic.dnp or a not in pins or b not in pins:
+                continue
+            one, two = pins[a], pins[b]
+            if one.net and two.net and one.net != two.net and any(
+                    _is_cap(design, comp) and set(two_terminal_nets(comp) or ()) == {one.net, two.net}
+                    for comp, _ in design.nodes.get(one.net, ())):
+                continue
+            findings.append(Finding(
+                "power.bootstrap_cap_missing", Severity.WARNING,
+                f"{ic.reference} has no charge-pump capacitor between {a} and {b}", (ic.reference,),
+                tuple(net for net in (one.net, two.net) if net),
+                f"{ic.reference} ({ic.value}) {_pin_text(one)} and {_pin_text(two)} are its charge-pump pins, and no "
+                "capacitor connects them, so the high-side gate supply never builds up and the outputs do not switch.",
+                f"Fit the flying capacitor the datasheet gives between {a} and {b} (typically 10-22 nF, rated for the "
+                "motor supply)."))
+    return findings
+
+
 def check_bootstrap_cap_missing(snapshot: DesignSnapshot) -> list[Finding]:
     """Buck-converter bootstrap pins (BST, BOOT ...) with no capacitor to the switch node."""
     design = _power_design(snapshot)
-    findings = []
+    findings = _flying_caps_missing(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue

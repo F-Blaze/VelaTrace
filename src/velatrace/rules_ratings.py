@@ -636,6 +636,33 @@ def _cap_fed_findings(design: _Design, ic: Component) -> list[Finding]:
         "leaving it open.")]
 
 
+_VREF_MCU = re.compile(r"STM32|GD32|AT32|APM32", re.IGNORECASE)
+
+
+def _vref_unsupplied(design: _Design) -> list[Finding]:
+    """An STM32-family VREF+ whose net holds only capacitors (and headers/test points): the ADC/DAC reference has
+    no supply. VREF+ must be tied to VDDA or fed by a reference unless the package bonds it internally."""
+    findings = []
+    for mcu in design.of_kind("ic", "module"):
+        if mcu.dnp or not _VREF_MCU.search(mcu.value):
+            continue
+        for pin in mcu.pins:
+            if _name(pin) not in {"VREF+", "VREF"} or not pin.net or pin.net.startswith("unconnected-(")                     or pin.net in design.grounds:
+                continue
+            if any(other is not pin and other.net == pin.net for other in mcu.pins):
+                continue   # shared with VDDA: a missing supply there is the VDDA rail's problem
+            others = [comp for comp, _ in design.nodes.get(pin.net, ()) if comp is not mcu]
+            if others and all(design.kind[comp.reference] in {"capacitor", "connector", "testpoint"} for comp in others):
+                findings.append(Finding(
+                    "pin.power_unconnected", Severity.ERROR, f"{mcu.reference} VREF+ has no supply",
+                    (mcu.reference, *sorted(comp.reference for comp in others)), (pin.net,),
+                    f"{mcu.reference} ({mcu.value}) {_pin_text(pin)} is on {pin.net}, which reaches only "
+                    f"{', '.join(sorted(comp.reference for comp in others))}: nothing supplies the ADC/DAC reference.",
+                    "Tie VREF+ to VDDA (through a ferrite or small resistor if wanted) or feed it from a voltage "
+                    "reference, keeping its decoupling capacitors."))
+    return findings
+
+
 # Outputs of an IC's own internal regulator or charge pump: the datasheet always asks for a capacitor here.
 _INTERNAL_REG = re.compile(r"V3P3OUT|V5OUT|VCAP_?\d?|VREG_?OUT|VINT|INTVCC|LDO_?OUT|VCP")
 
@@ -855,7 +882,7 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
     findings = _usb_ground_open(design) + _regulator_pin_open(design) + _caps_to_nowhere(design) + _charger_bat_bare(design)
     findings += _vdda_small(design) + _regulator_pin_small(design) + _required_pins_open(design)
-    findings += _internal_3v3_fights_regulator(design)
+    findings += _internal_3v3_fights_regulator(design) + _vref_unsupplied(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue

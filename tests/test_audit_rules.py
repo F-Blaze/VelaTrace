@@ -1498,3 +1498,24 @@ def test_bulk_ceramic_in_a_tiny_case_on_5v():
     assert found("10uF", "Capacitor_SMD:C_0805_2012Metric", "+5V") == []
     assert found("10uF", "Capacitor_SMD:C_0402_1005Metric", "+3V3") == []
     assert found("1uF", "Capacitor_SMD:C_0402_1005Metric", "+5V") == []
+
+
+def test_stepper_driver_charge_pump_flying_cap():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_power import check_bootstrap_cap_missing
+    drv = lambda cpo, cpi: Component("U3", "TMC2209-LA", "", (Pin("4", cpo, "CPO"), Pin("5", cpi, "CPI"), Pin("1", "GND", "GND", "power_in")))
+    cap = Component("C5", "22nF", "Capacitor_SMD:C_0603_1608Metric", (Pin("1", "/CPO"), Pin("2", "/CPI")))
+    found = lambda *parts: [f.refs for f in check_bootstrap_cap_missing(DesignSnapshot(parts, "t")) if "charge-pump" in f.title]
+    assert found(drv("", "")) == [("U3",)]
+    assert found(drv("/CPO", "/CPI"), cap) == []
+
+
+def test_stm32_vref_plus_with_only_a_capacitor():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_power_unconnected
+    mcu = lambda vref: Component("U1", "STM32G474CBTx", "", (Pin("20", vref, "VREF+", "power_in"), Pin("21", "+3V3A", "VDDA", "power_in"),
+                                                           Pin("1", "+3V3", "VDD", "power_in"), Pin("2", "GND", "VSS", "power_in")))
+    cap = lambda net: Component("C8", "100n", "Capacitor_SMD:C_0402_1005Metric", (Pin("1", net), Pin("2", "GND")))
+    vref = lambda net: [f.refs for f in check_power_unconnected(DesignSnapshot((mcu(net), cap(net)), "t")) if "VREF+" in f.title]
+    assert vref("Net-(U1-VREF+)") == [("U1", "C8")]
+    assert vref("+3V3A") == []   # shared with VDDA
