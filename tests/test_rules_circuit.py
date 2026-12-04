@@ -386,3 +386,24 @@ def test_rs232_port_quiet_without_both_uart_pins_or_on_other_connectors():
     mcu, port = _serial()
     xcvr = part("U2", "MAX232", "Package_SO:SOIC-16", ("13", "RX", "R1IN"), ("14", "TX", "T1OUT"))
     assert not [f for f in rules(design(mcu, port, xcvr), "logic.level_mismatch") if "serial port" in f.title]
+
+
+def _charger_status(pull_rail="VBUS", extra=()):
+    mcu = part("U4", "ESP32-WROOM-32", "RF_Module:ESP32-WROOM-32", ("2", "+3V3", "3V3", "power_in"),
+               ("1", "GND", "GND", "power_in"), ("11", "CHRG", "IO26", "bidirectional"))
+    charger = part("U6", "TP4056", "Package_SO:SOIC-8", ("4", "VBUS", "VCC", "power_in"), ("3", "GND", "GND", "power_in"),
+                   ("7", "CHRG", "~{CHRG}", "open_collector"))
+    resistor = part("RL2", "1k", "Resistor_SMD:R_0603_1608Metric", ("1", "CHRG"), ("2", "LEDK"))
+    diode = part("D2", "LED Red", "LED_SMD:LED_0603_1608Metric", ("1", "LEDK", "K"), ("2", pull_rail, "A"))
+    return design(mcu, charger, resistor, diode, *extra)
+
+
+def test_led_pull_up_to_5v_into_3v3_mcu_pin_is_info():
+    hits = [f for f in rules(_charger_status(), "logic.level_mismatch") if "through an LED" in f.title]
+    assert [(f.refs, f.severity) for f in hits] == [(("U4", "U6", "RL2", "D2"), Severity.INFO)]
+
+
+def test_led_pull_up_quiet_on_3v3_rail_or_with_a_3v3_pull_up():
+    assert not [f for f in rules(_charger_status("+3V3"), "logic.level_mismatch") if "through an LED" in f.title]
+    pull = part("R9", "10k", "Resistor_SMD:R_0603_1608Metric", ("1", "CHRG"), ("2", "+3V3"))
+    assert not [f for f in rules(_charger_status(extra=(pull,)), "logic.level_mismatch") if "through an LED" in f.title]

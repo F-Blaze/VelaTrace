@@ -367,6 +367,66 @@ def _rs232_port_direct(design: _Design) -> list[Finding]:
     return findings
 
 
+def _led_cathode_on(design: _Design, led: Component, net: str) -> str | None:
+    """The LED's anode net when its cathode is on net (2-pin LED, A/K or C pin names)."""
+    if len(led.pins) != 2:
+        return None
+    ends = {_name(pin): pin.net for pin in led.pins}
+    anode = ends.get("A") or ends.get("ANODE")
+    cathode = ends.get("K") or ends.get("C") or ends.get("CATHODE")
+    return anode if cathode == net and anode else None
+
+
+def _led_pullup_into_mcu(design: _Design) -> list[Finding]:
+    """A 3.3 V MCU pin sharing a net with another chip's output (a charger's open-drain CHRG/STDBY) that is pulled up
+    only through an LED (and resistor) to a rail above 3.6 V: with the output off, the pin floats up towards that rail."""
+    findings = []
+    for mcu in design.of_kind("ic", "module"):
+        if mcu.dnp or not _LOW_VOLT_MCU.search(mcu.value):
+            continue
+        hits = []
+        for pin in mcu.pins:
+            net = pin.net
+            if not net or net in design.supplies or net in design.grounds:
+                continue
+            others = [comp for comp, _ in design.nodes.get(net, ()) if comp is not mcu and not comp.dnp]
+            driver = next((comp for comp in others if design.kind[comp.reference] == "ic"), None)
+            if driver is None:
+                continue
+            if any(design.kind[comp.reference] == "resistor"
+                   and any((rail_voltage(end) or Decimal(99)) <= Decimal("3.6")
+                           for end in two_terminal_nets(comp) or () if end != net and end in design.supplies)
+                   for comp in others):
+                continue  # also pulled to 3.3 V
+            for comp in others:
+                if design.kind[comp.reference] == "led":
+                    path, rail = (comp,), _led_cathode_on(design, comp, net)
+                elif design.kind[comp.reference] == "resistor":
+                    far = next((end for end in two_terminal_nets(comp) or () if end != net), None)
+                    led = next((other for other, _ in design.nodes.get(far or "", ())
+                                if design.kind[other.reference] == "led" and _led_cathode_on(design, other, far)), None)
+                    path, rail = ((comp, led), _led_cathode_on(design, led, far)) if led else ((), None)
+                else:
+                    continue
+                volts = rail_voltage(rail) if rail else None
+                if volts is not None and volts > Decimal("3.6") and rail in design.supplies:
+                    hits.append((pin, (driver, *path), rail, volts))
+                    break
+        if hits:
+            nets = tuple(pin.net for pin, _, _, _ in hits)
+            findings.append(Finding(
+                "logic.level_mismatch", Severity.INFO,
+                f"{mcu.reference} input{'s' if len(hits) > 1 else ''} pulled up through an LED to a rail above 3.3 V",
+                (mcu.reference, *dict.fromkeys(part.reference for _, path, _, _ in hits for part in path)), nets,
+                "; ".join(f"{_pin_text(pin)} on {pin.net} reaches {rail} ({_volts(volts)}) through "
+                          f"{' and '.join(part.reference for part in path[1:])} (output of {path[0].reference})"
+                          for pin, path, rail, volts in hits)
+                + f". When the open-drain output on that net is off, the LED barely conducts and the {mcu.value} pin "
+                "is pulled towards the higher rail, above its 3.3 V supply.",
+                "Pull the MCU side up to 3.3 V instead, or add a divider or a clamp between the LED node and the pin."))
+    return findings
+
+
 def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
     findings = []
@@ -403,7 +463,7 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     reported = {finding.refs[:2] for finding in findings}
     findings += [finding for finding in _uart_5v_into_3v3(design) if finding.refs[:2] not in reported]
     return (_weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design)
-            + _pullup_above_supply(design) + _rs232_port_direct(design) + findings)
+            + _pullup_above_supply(design) + _rs232_port_direct(design) + _led_pullup_into_mcu(design) + findings)
 
 
 # --- mcu.backup_pin_source --------------------------------------------------------------------
