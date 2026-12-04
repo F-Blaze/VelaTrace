@@ -52,13 +52,14 @@ _ORDER_FIELDS = {"lcsc", "lcsc part", "lcsc part #", "digikey", "digi-key_pn", "
 _I2C = {"SDA": re.compile(r"(?:I2C\d*)?SDA\d*"), "SCL": re.compile(r"(?:I2C\d*)?SCL\d*")}
 _GPIO_PIN = re.compile(r"(?:GPIO\d+|IO\d+|P[A-K]\d{1,2}|P\d{1,2}[._]\d{1,2}|D\d{1,2}|RA\d|RB\d|RC\d)",
                        re.IGNORECASE)
-_PROTECTION_VALUE = re.compile(r"TVS|ESD|USBLC|PRTR|TPD\d|SMAJ|SMBJ|PESD|SS\d{2}|1N58|B5819|POLYFUSE|PTC",
+_PROTECTION_VALUE = re.compile(r"TVS|ESD|USBLC|PRTR|TPD\d|SMAJ|SMBJ|PESD|(?<![A-Z])SS[1-9]\d(?!\d)|1N58|B5819|POLYFUSE|PTC",
                                re.IGNORECASE)
 # Input protection built into the IC: current-limited USB power switches, load switches, eFuses, ideal
 # diodes and power muxes with reverse blocking or a current limit. A rail entering one is protected.
 _PROTECTING_IC = re.compile(
     r"CH217|TPS2115|TPS2113|TPS2116|TPS212[01]|TPS259|TPS2051|TPS2041|AP2141|AP2151|SY6280|RT9742|MIC2005|MIC2009|"
-    r"LM66100|LM66200|MAX40200|IDEAL.?DIODE|LOAD.?SWITCH|E-?FUSE", re.IGNORECASE)
+    r"LM66100|LM66200|MAX40200|IDEAL.?DIODE|LOAD.?SWITCH|E-?FUSE|"
+    r"LM74[678]\d\d|LM5050|LM5051|LTC435[3-9]|LTC4376|MAX1614[01]", re.IGNORECASE)   # ideal-diode controllers
 _EMPTY_VALUES = {"", "~", "?"}
 # Generic KiCad symbol names (R_Small_US, D_Schottky, C_Polarized...) and template text left as a value.
 _GENERIC_VALUE = re.compile(
@@ -1263,15 +1264,26 @@ _LI_CHARGER = re.compile(r"TP40[5-6]\d|TP4057|MCP738\d\d|BQ240\d\d|BQ241\d\d|BQ2
 _CELL_PROTECTION = re.compile(r"DW01|FS8205|BQ297\d\d|S-82[0-9]{2}|XB\d{4}|AP9101|HY2113|CW1\d{3}|SKCL\d{4}", re.IGNORECASE)
 
 
-def _protects(design: _Design, part: Component) -> bool:
-    """Diodes and fuses protect. A P-channel MOSFET only blocks a reversed input when its gate goes to ground
-    (directly, or through a resistor with no supply on the gate): gated from VBUS/5V it is a load-sharing switch
-    whose body diode conducts a reversed cell. N-channel and unidentified transistors keep the benefit of the doubt."""
-    if design.kind[part.reference] != "transistor":
+def _protects(design: _Design, part: Component, rail: set[str] | None = None) -> bool:
+    """Fuses protect. A diode protects in series (anode on the rail) or as a shunt to ground (cathode on the rail,
+    anode on ground); with its anode on another net it is a flyback, catch or bootstrap diode. A P-channel MOSFET
+    only blocks a reversed input when its gate goes to ground (directly, or through a resistor with no supply on
+    the gate): gated from VBUS/5V it is a load-sharing switch whose body diode conducts a reversed cell. An
+    N-channel MOSFET or NPN on the positive rail is a switch or bridge leg (an ideal-diode controller's N-FET is
+    excused by the controller). Unidentified transistors keep the benefit of the doubt."""
+    kind = design.kind[part.reference]
+    if kind == "diode" and rail:
+        from .rules_ratings import _ANODE, _CATHODE, _led_pin_net
+        anode, cathode = _led_pin_net(part, _ANODE), _led_pin_net(part, _CATHODE)
+        if anode and cathode and anode not in rail and cathode in rail and anode not in design.grounds:
+            return False
+    if kind != "transistor":
         return True
+    from .rules_parts import _transistor_type
     from .rules_ratings import _P_PART
     if not _P_PART.search(f"{part.value} {part.fields.get('lib_id', '')}"):
-        return True
+        named = _transistor_type(part.value) or _transistor_type(part.fields.get("lib_id", "").rsplit(":", 1)[-1])
+        return named not in {"N-channel MOSFET", "NPN transistor"}
     gate = next((pin.net for pin in part.pins if re.fullmatch(r"G|GATE", pin.name.strip().upper())), None)
     if gate is None:
         return True
@@ -1337,7 +1349,7 @@ def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
                     and not any(design.kind[comp.reference] in {"ic", "module"} and _BATTERY_PIN.fullmatch(pin.name.upper())
                                 and not _LI_CHARGER.search(comp.value)
                                 for n in group for comp, pin in design.nodes[n])
-                    and not any((design.kind[part.reference] in protective and _protects(design, part))
+                    and not any((design.kind[part.reference] in protective and _protects(design, part, group))
                                 or _PROTECTION_VALUE.search(part.value)
                                 or _PROTECTING_IC.search(part.value)
                                 for part in parts))

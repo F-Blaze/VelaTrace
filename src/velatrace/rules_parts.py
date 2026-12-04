@@ -184,7 +184,8 @@ def _named_differently(snapshot: DesignSnapshot) -> dict[tuple[str, str, str], l
 # Transistor type by part name (common parts and KiCad's generic Q_NMOS/Q_PNP... symbol names).
 _TRANSISTOR_TYPES = tuple((kind, re.compile(r"(?<![A-Z0-9])(?:" + pattern + ")")) for kind, pattern in (
     ("N-channel MOSFET", r"AO340[0246]|AO3416|SI230[24]|SI2312|DMG2302|DMN\d|2N700[02]|BSS138|BSS123|BS170|"
-                         r"IRLML(?:2502|2402|6244|6344|0030|0040|2060)|FDN3[0-3]\dN|FDV301N|NTR4003|Q_NMOS|NMOS"),
+                         r"IRLML(?:2502|2402|6244|6344|0030|0040|2060)|FDN3[0-3]\dN|FDV301N|NTR4003|Q_NMOS|NMOS|"
+                         r"IRFZ\d|IRF[1-8]\d{2,3}|IRL[ZBR]\d|[A-Z]{0,4}\d{2,3}N\d{2}[A-Z]?\d?[A-Z]?(?![0-9])"),
     ("P-channel MOSFET", r"AO340[17]|AO3415|SI230[135]|SI2333|DMG2305|DMP\d|BSS84|IRLML(?:6401|6402|9301|9303|5103)|"
                          r"FDN3\d\dP|NTR1P|NDS0605|Q_PMOS|PMOS"),
     ("NPN transistor", r"MMBT(?:3904|2222|4401|5551)|PMBT3904|BC8[45][0-7]|BC54[6-8]|BC33[78]|2N3904|2N2222|S?S8050|"

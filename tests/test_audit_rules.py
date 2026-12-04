@@ -1448,3 +1448,18 @@ def test_stm32_pc13_sourcing_an_led():
     found = lambda *parts: [f.refs for f in check_backup_pin_source(DesignSnapshot((mcu, *parts), "t"))]
     assert found(res("R16", "/LED1", "/A1"), led("D8", "/A1", "GND"), res("R17", "/LED2", "/A2"), led("D9", "/A2", "GND")) == [("U1", "D8")]
     assert found(res("R16", "/LED1", "/K1"), led("D8", "+3V3", "/K1")) == []   # sinking is fine
+
+
+def test_switch_transistors_and_catch_diodes_are_not_input_protection():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.audit_rules import _PROTECTION_VALUE, _Design, _protects
+    assert not _PROTECTION_VALUE.search("PBSS4032NT") and not _PROTECTION_VALUE.search("SS8050")
+    assert _PROTECTION_VALUE.search("SS34")
+    fet = Component("Q1", "IRFZ44N", "", (Pin("1", "/G", "G"), Pin("2", "+12V", "D"), Pin("3", "/SW", "S")))
+    catch = Component("D1", "SS34", "", (Pin("1", "+12V", "K"), Pin("2", "/SW", "A")))
+    series = Component("D2", "SS34", "", (Pin("1", "+12V_IN", "A"), Pin("2", "+12V", "K")))
+    shunt = Component("D3", "1N4007", "", (Pin("1", "+12V", "K"), Pin("2", "GND", "A")))
+    design = _Design(DesignSnapshot((fet, catch, series, shunt), "t"))
+    assert not _protects(design, fet, {"+12V"}) and not _protects(design, catch, {"+12V"})
+    assert _protects(design, series, {"+12V_IN"}) and _protects(design, shunt, {"+12V"})
+    assert not _protects(design, series, {"+12V"})   # an OR-ing diode from another source protects nothing here
