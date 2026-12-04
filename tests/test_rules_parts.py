@@ -497,3 +497,14 @@ def test_bare_h_bridge_with_standard_recovery_clamps(bridge, diode, hit):
     hits = [f for f in rules(design(u5, *clamps), "part.diode_type_mismatch") if "output clamps" in f.title]
     assert [(f.severity, f.refs) for f in hits] == ([(Severity.INFO, ("U5", "D3", "D4", "D5", "D6"))] if hit else [])
 
+
+@pytest.mark.parametrize("value,footprint,dnp,want", [
+    ("10M/0402(NC)", "Resistor_SMD:R_0603_1608Metric", True, Severity.INFO),
+    ("100n 0805", "Capacitor_SMD:C_0603_1608Metric", False, Severity.WARNING),
+    ("100n 0603", "Capacitor_SMD:C_0603_1608Metric", False, None),
+    ("RC0402FR-0710KL", "Resistor_SMD:R_0603_1608Metric", False, None),   # a part number: _package_size_mismatch
+    ("10k", "Resistor_SMD:R_0603_1608Metric", False, None)])
+def test_case_size_written_in_the_value_against_the_footprint(value, footprint, dnp, want):
+    comp = dataclasses.replace(part("R1", value, footprint, ("1", "A"), ("2", "B")), dnp=dnp)
+    hits = [f.severity for f in rules(design(comp), "part.footprint_kind_mismatch") if "Value '" in f.title]
+    assert hits == ([want] if want else [])

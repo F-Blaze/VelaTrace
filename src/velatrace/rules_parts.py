@@ -507,7 +507,7 @@ def check_footprint_kind_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             "; ".join(f"{comp.reference} ({comp.value}) uses {comp.footprint}" for comp in comps),
             f"Check whether the symbol or the footprint is wrong and assign a {kind} footprint."))
     return (findings + _diode_land(snapshot) + _package_size_mismatch(snapshot) + _antenna_variant(snapshot)
-            + _discrete_package(snapshot) + _terminal_on_header(snapshot))
+            + _discrete_package(snapshot) + _terminal_on_header(snapshot) + _value_case_size(snapshot))
 
 
 def _terminal_on_header(snapshot: DesignSnapshot) -> list[Finding]:
@@ -708,6 +708,31 @@ def _package_size_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"{name} '{text}', whose "
             f"code means a {size} case, so the ordered part will not fit the pads.",
             f"Order the {footprint} version of the part, or change the footprint to {size}."))
+    return findings
+
+
+# An imperial case size written into the Value as a word of its own ('10M/0402(NC)', '100n 0805'), not inside a
+# part number (RC0603FR...: decoded by _package_size_mismatch).
+_VALUE_CASE = re.compile(r"(?<![A-Za-z0-9.])(0201|0402|0603|0805|1206|1210|1812|2010|2512)(?![A-Za-z0-9])")
+
+
+def _value_case_size(snapshot: DesignSnapshot) -> list[Finding]:
+    findings = []
+    for comp in snapshot.components:
+        footprint = bom.package_of(comp.footprint)
+        if ar.part_kind(comp) not in _SIZED_KINDS or not footprint:   # DNP too: the footprint is for a later fit
+            continue
+        sizes = set(_VALUE_CASE.findall(comp.value))
+        if len(sizes) != 1 or footprint in sizes:
+            continue
+        size = sizes.pop()
+        findings.append(Finding(
+            "part.footprint_kind_mismatch", Severity.INFO if comp.dnp else Severity.WARNING,
+            f"{comp.reference}: Value '{comp.value.strip()}' says {size} but the footprint is {footprint}",
+            (comp.reference,), (),
+            f"{comp.reference}'s Value '{comp.value.strip()}' names a {size} case, but it is placed on a {footprint} "
+            f"footprint ({comp.footprint}); the part ordered from the Value will not match the pads.",
+            f"Make the footprint {size}, or correct the Value to {footprint}."))
     return findings
 
 
