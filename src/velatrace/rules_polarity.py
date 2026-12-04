@@ -115,13 +115,34 @@ def check_polarity_reversed(snapshot: DesignSnapshot) -> list[Finding]:
             anodes, cathodes = found
             if all(ar.is_ground(pin.net) for pin in anodes) and all(_positive_rail(pin.net) for pin in cathodes):
                 findings.append(_reversed_finding(comp, "LED", anodes[0], cathodes[0], anodes[0].net, cathodes[0].net))
-        elif kind == "capacitor" and _POLAR_CAP.search(_text(comp)):
-            if not (found := _cap_pins(comp)):
-                continue
+        elif kind == "capacitor" and _POLAR_CAP.search(_text(comp)) and (found := _cap_pins(comp)):
             pos, neg = found
             if ar.is_ground(pos.net) and _positive_rail(neg.net):
                 findings.append(_reversed_finding(comp, "polarized capacitor", pos, neg, pos.net, neg.net))
+        elif kind == "capacitor" and _POLAR_LAND.search(comp.footprint):
+            # A plain C symbol on a polarized footprint: the footprint's pad 1 is the + terminal on the silkscreen,
+            # and the part is fitted by that mark, whatever the symbol shows.
+            pads = {pin.number: pin for pin in comp.pins if pin.number}
+            if set(pads) != {"1", "2"} or not pads["1"].net or not pads["2"].net:
+                continue
+            pos, neg = pads["1"], pads["2"]
+            label = ar.net_label(neg.net)
+            if (pos.net in design.grounds and neg.net not in design.grounds
+                    and (neg.net in design.supplies or ar.is_supply_name(neg.net))
+                    and not _NEGATIVE.search(label) and not _AC.search(label)):
+                footprint = comp.footprint.rsplit(":", 1)[-1]
+                findings.append(Finding(
+                    "polarity.reversed", Severity.WARNING,
+                    f"{comp.reference} looks installed backwards: the + pad of its footprint is on {pos.net}",
+                    (comp.reference,), (pos.net, neg.net),
+                    f"{comp.reference} ({comp.value}) uses a plain capacitor symbol on the polarized footprint "
+                    f"{footprint}, whose pad 1 is the + terminal. Pad 1 is on {pos.net} and pad 2 on {neg.net}, so the "
+                    "capacitor fitted by the footprint's + mark is reverse-biased across the supply.",
+                    f"Swap the symbol's pins (or use a polarized symbol with + on {neg.net})."))
     return findings
+
+
+_POLAR_LAND = re.compile(r"(?i)(?:^|:)(?:CP_|C_Elec|CP_Elec|CP_Tantalum)")
 
 
 def _single(pins: list[Pin]) -> str | None:

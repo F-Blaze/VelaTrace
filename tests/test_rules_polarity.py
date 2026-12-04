@@ -2,6 +2,7 @@
 import pytest
 
 from test_audit_rules import design, part, rules
+from velatrace.findings import Severity
 
 
 def found(prefix, *parts):
@@ -243,8 +244,25 @@ def test_dnp_parts_are_quiet():
     assert found("power.rail_voltage_mismatch", dnp) == []
 
 
-def test_plain_c_symbol_with_polarized_footprint_and_unnamed_pins_is_quiet():
-    assert found("polarity.reversed", cap("GND", "+5V", lib="Device:C", pn="", nn="")) == []
+def test_plain_c_symbol_on_polarized_footprint_reads_pad_one_as_plus():
+    # The footprint's pad 1 carries the + mark the part is fitted by, whatever the symbol shows.
+    hits = rules(design(cap("GND", "+5V", lib="Device:C", pn="", nn="")), "polarity.reversed")
+    assert [(f.severity, f.refs, f.nets) for f in hits] == [(Severity.WARNING, ("C1",), ("GND", "+5V"))]
+    tpa = cap("GND_PWR", "PVCC_PWR", lib="Device:C", footprint="Capacitor_THT:CP_Axial_L11.0mm_D5.0mm_P18.00mm_Horizontal",
+              pn="", nn="")
+    amp = part("U1", "TPA3116D2", "Package_SO:HTSSOP-32", ("1", "PVCC_PWR", "PVCC", "power_in"),
+               ("2", "GND_PWR", "GND", "power_in"))
+    assert found("polarity.reversed", tpa, amp) == ["polarity.reversed"]
+
+
+@pytest.mark.parametrize("pos,neg,footprint", [
+    ("+5V", "GND", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),       # the right way round
+    ("GND", "-12V", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),      # negative rail
+    ("GND", "SIG", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),       # not a supply
+    ("GND", "+5V", "Capacitor_SMD:C_0805_2012Metric"),              # non-polar footprint
+])
+def test_plain_c_symbol_quiet_cases(pos, neg, footprint):
+    assert found("polarity.reversed", cap(pos, neg, lib="Device:C", footprint=footprint, pn="", nn="")) == []
 
 
 @pytest.mark.parametrize("pin", ["U3VDD10", "U2VDD10", "5VSB", "3VDD"])

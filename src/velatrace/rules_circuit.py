@@ -4,6 +4,7 @@
   logic.level_mismatch          5 V push-pull output wired straight to a 3.3 V-only input
   mosfet.gate_pulldown_missing  low-side N-MOSFET driven by a GPIO with no gate pull-down
   i2c.address_conflict          two parts on one I2C bus answering at the same 7-bit address
+  mcu.aref_on_supply            AVR AREF pin tied straight to its supply rail
 
 Like the rest of audit_rules these stay quiet whenever the netlist cannot show the problem clearly.
 """
@@ -12,7 +13,7 @@ from __future__ import annotations
 from decimal import Decimal
 import re
 
-from .audit_rules import _Design, _base_type, parse_resistance, two_terminal_nets
+from .audit_rules import _Design, _base_type, _pin_text, parse_resistance, two_terminal_nets
 from .bom import rail_voltage
 from .findings import Finding, Severity
 from .models import Component, DesignSnapshot, Pin
@@ -406,6 +407,33 @@ def check_backup_pin_source(snapshot: DesignSnapshot) -> list[Finding]:
                 "about 3 mA of sink current and says they must not be used as current sources.",
                 "Turn the LED around (anode to 3.3 V through the resistor, cathode to the pin, so the pin sinks it), or "
                 "move it to another GPIO."))
+    return findings
+
+
+# --- mcu.aref_on_supply -----------------------------------------------------------------------
+
+_AVR = re.compile(r"(?i)AT(?:MEGA|TINY|90)\d")
+
+
+def check_aref_on_supply(snapshot: DesignSnapshot) -> list[Finding]:
+    """A classic AVR whose AREF pin sits on the chip's own supply rail: selecting the internal reference in firmware
+    then shorts it to VCC (the datasheet asks for a capacitor from AREF to ground instead)."""
+    design = _Design(snapshot)
+    findings = []
+    for mcu in design.of_kind("ic"):
+        if mcu.dnp or not _AVR.search(mcu.value):
+            continue
+        supplies = {pin.net for pin in mcu.pins if pin.net and _name(pin) in {"VCC", "AVCC"}}
+        for pin in mcu.pins:
+            if _name(pin) == "AREF" and pin.net in supplies:
+                findings.append(Finding(
+                    "mcu.aref_on_supply", Severity.INFO,
+                    f"{mcu.reference} AREF is tied to the supply {pin.net}", (mcu.reference,), (pin.net,),
+                    f"{mcu.reference} ({mcu.value}) {_pin_text(pin)} is on {pin.net}. If firmware selects the internal "
+                    "(or AVCC) reference, the chip drives AREF while the rail holds it, shorting the reference; the "
+                    "datasheet asks for only a capacitor from AREF to ground unless an external reference is used.",
+                    "Leave AREF on its own net with 100 nF to ground (use the AVCC reference setting), or feed it from a "
+                    "dedicated reference."))
     return findings
 
 

@@ -148,6 +148,28 @@ def test_pullup_into_3v3_input_quiet(parts):
     assert [f for f in rules(design(*parts), "logic.level_mismatch") if "pulls" in f.title] == []
 
 
+# --- mcu.aref_on_supply -----------------------------------------------------------------------
+
+def avr(aref="AREF_NET", value="ATmega328P-AU", avcc="+5V"):
+    return part("U1", value, "Package_QFP:TQFP-32_7x7mm_P0.8mm", ("4", "+5V", "VCC", "power_in"),
+                ("18", avcc, "AVCC", "power_in"), ("20", aref, "AREF", "passive"), ("5", "GND", "GND", "power_in"))
+
+
+@pytest.mark.parametrize("parts", [(avr("+5V"),), (avr("AV", avcc="AV"), part("L1", "10u", "L_0603", ("1", "+5V"), ("2", "AV")))])
+def test_aref_on_the_chip_supply_is_info(parts):
+    hits = rules(design(*parts), "mcu.aref_on_supply")
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("U1",))]
+
+
+@pytest.mark.parametrize("parts", [
+    (avr(), part("C1", "100n", "C_0603", ("1", "AREF_NET"), ("2", "GND"))),   # capacitor only, as the datasheet asks
+    (avr("+5V", value="STM32F103C8"),),                                         # not an AVR
+    (avr("+3V3"),),                                                             # an external reference rail
+])
+def test_aref_quiet(parts):
+    assert rules(design(*parts), "mcu.aref_on_supply") == []
+
+
 # --- mosfet.gate_pulldown_missing -------------------------------------------------------------
 
 def mcu(net="GATE", kind="bidirectional", value="ESP32-WROOM-32"):
