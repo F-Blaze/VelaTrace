@@ -1487,6 +1487,18 @@ def test_usb_uart_internal_3v3_joined_to_a_regulator_output():
     assert fight("+3V3") == []
 
 
+@pytest.mark.parametrize("regulator,hit", [("NCP1117-5.0_SOT223", True), ("LM7805", True), ("AMS1117-3.3", False),
+                                           ("AP2112K-3.3TRG1", False)])
+def test_driver_internal_3v3_on_a_rail_held_at_another_voltage(regulator, hit):
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_power_unconnected
+    drv = Component("U3", "DRV8825", "", (Pin("15", "VCC", "V3P3OUT", "passive"), Pin("14", "GND", "GND", "power_in")))
+    reg = Component("U2", regulator, "", (Pin("3", "VIN", "VI", "power_in"), Pin("2", "VCC", "VO", "power_out"),
+                                          Pin("1", "GND", "GND", "power_in")))
+    hits = [f for f in check_power_unconnected(DesignSnapshot((drv, reg), "t")) if "held at" in f.title]
+    assert [(f.rule, f.refs) for f in hits] == ([("net.output_contention", ("U3", "U2"))] if hit else [])
+
+
 def test_5v_usb_uart_driving_an_esp32_rx():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.rules_circuit import check_level_mismatch
@@ -1767,6 +1779,23 @@ def test_translator_quiet_when_driven_dir_disabled_or_bus_hold():
                 if "inputs left open" in f.title]
     assert not [f for f in rules(_translator("+1V8", value="SN74LVCH8T245"), "pin.input_floating")
                 if "inputs left open" in f.title]
+
+
+def _tmc(cpo, cpi, with_cap=False):
+    u3 = part("U3", "TMC2209-LA", "Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm",
+              ("4", cpo, "CPO", "passive"), ("5", cpi, "CPI", "passive"), ("22", "VM", "VS", "power_in"),
+              ("20", "GND", "GND", "power_in"))
+    parts = [u3, part("J1", "Conn_01x02", "Connector:Conn_01x02", ("1", "VM"), ("2", "GND"))]
+    if with_cap:
+        parts.append(part("C9", "22n", "Capacitor_SMD:C_0603_1608Metric", ("1", cpo), ("2", cpi)))
+    return design(*parts)
+
+
+def test_charge_pump_pins_both_open_is_an_error():
+    hits = [f for f in rules(_tmc("unconnected-(U3-CPO-Pad4)", "unconnected-(U3-CPI-Pad5)"), "pin.input_floating")
+            if "charge-pump" in f.title]
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("U3",))]   # pin.input_floating is a beta rule
+    assert not [f for f in rules(_tmc("CPO", "CPI", with_cap=True), "pin.input_floating") if "charge-pump" in f.title]
 
 
 def _c3(io8_parts, io2_parts):

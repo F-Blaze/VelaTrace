@@ -1281,6 +1281,31 @@ def _translator_inputs_open(design: _Design, ic: Component, family: str) -> list
         f"Tie the unused {side}-side inputs to ground or to that port's VCC, as the datasheet asks.")]
 
 
+# Flying-capacitor pin pairs of charge pumps (stepper/motor drivers, RS-232 transceivers, inverters). With both
+# pins of a pair open there is no flying capacitor, so the pump (and the gate drive or rail it makes) does not work.
+_CHARGE_PUMP_PAIRS = (("CPO", "CPI"), ("CP1", "CP2"), ("CPL", "CPH"), ("C1+", "C1-"), ("C2+", "C2-"))
+
+
+def _charge_pump_open(design: _Design, ic: Component) -> list[Finding]:
+    if ic.dnp:
+        return []
+    by_name = {re.sub(r"[~{}\s]", "", pin.name.upper()): pin for pin in ic.pins}
+    findings = []
+    for first, second in _CHARGE_PUMP_PAIRS:
+        pair = [by_name.get(first), by_name.get(second)]
+        if None in pair or not all(not pin.net or _open_net(design, ic, pin) for pin in pair):
+            continue
+        findings.append(Finding(
+            "pin.input_floating", Severity.ERROR,
+            f"{ic.reference} charge-pump pins {first}/{second} are both open", (ic.reference,),
+            tuple(pin.net for pin in pair if pin.net),
+            f"{ic.reference} ({ic.value}) {' and '.join(_pin_text(pin) for pin in pair)} are the charge pump's "
+            "flying-capacitor pins and nothing is connected to either, so the pump has no capacitor and the voltage "
+            "it generates (gate drive or supply) is missing.",
+            f"Fit the flying capacitor the datasheet specifies between {first} and {second}."))
+    return findings
+
+
 def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Finding]:
     findings = []
     for part_re, pin_re, why, fix in _MUST_TIE:
@@ -1315,6 +1340,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         opamp = bool(_OPAMP_PART.search(family))
         findings += _flagged_must_tie(design, ic, family)
         findings += _translator_inputs_open(design, ic, family)
+        findings += _charge_pump_open(design, ic)
         findings += _stm32f1_boot1_open(design, ic)
         spare = [pin for pin in ic.pins if _unused_amp_input(pin, opamp) and _open_net(design, ic, pin)]
         if spare:

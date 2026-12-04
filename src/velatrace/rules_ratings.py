@@ -788,6 +788,45 @@ def _internal_3v3_fights_regulator(design: _Design) -> list[Finding]:
     return findings
 
 
+_REG_SUFFIX_VOLTS = re.compile(r"[-_](\d{1,2}\.\d|\d{2})V?(?=$|[_\s-])|(?:^|[^0-9])78[LM]?(\d\d)(?![0-9])")
+
+
+def _regulator_volts(value: str) -> Decimal | None:
+    """Fixed output voltage from a regulator's value: AMS1117-3.3, NCP1117-5.0_SOT223, LM7805."""
+    match = _REG_SUFFIX_VOLTS.search(value.upper())
+    if not match:
+        return None
+    text = match.group(1) or match.group(2)
+    return Decimal(text) if "." in text else Decimal(text.lstrip("0") or "0")
+
+
+def _internal_3v3_on_other_rail(design: _Design) -> list[Finding]:
+    """A driver's internal 3.3 V regulator output (DRV88xx V3P3OUT) wired onto a rail that another regulator holds
+    at a different voltage: the pin is forced above what it is built to source and the two regulators fight."""
+    findings = []
+    for ic in design.of_kind("ic"):
+        out = next((p for p in ic.pins if _name(p) in {"V3P3OUT", "3V3OUT", "V3P3_OUT"} and p.net), None)
+        if ic.dnp or out is None or re.search(r"(?i)FT23\d|FT2\d\dX|CH34\d", ic.value):
+            continue   # USB-UARTs: _internal_3v3_fights_regulator
+        for other, pin in design.nodes.get(out.net, ()):
+            if other is ic or other.dnp or design.kind[other.reference] != "ic" or _base_type(pin) != "power_out":
+                continue
+            volts = rail_voltage(out.net) or _regulator_volts(other.value)
+            if volts is None or abs(volts - Decimal("3.3")) < Decimal("0.4"):
+                continue
+            findings.append(Finding(
+                "net.output_contention", Severity.ERROR,
+                f"{ic.reference} {_name(out)} is on {out.net}, held at {volts:g} V by {other.reference}",
+                (ic.reference, other.reference), (out.net,),
+                f"{ic.reference} ({ic.value}) {_pin_text(out)} is the output of its internal 3.3 V regulator, but it "
+                f"sits on {out.net} with {other.reference} ({other.value}) {_name(pin)} driving {volts:g} V. The pin is "
+                "pulled above its own regulated voltage (beyond its rating) and the two regulators fight.",
+                f"Give {_name(out)} its own net with only the datasheet's decoupling capacitor (and any light 3.3 V "
+                "load it is meant to supply)."))
+            break
+    return findings
+
+
 def _required_pins_open(design: _Design) -> list[Finding]:
     findings = []
     for ic in design.of_kind("ic", "module"):
@@ -989,7 +1028,7 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
     findings = _usb_ground_open(design) + _regulator_pin_open(design) + _caps_to_nowhere(design) + _charger_bat_bare(design)
     findings += _vdda_small(design) + _charger_input_small(design) + _regulator_pin_small(design)
     findings += _required_pins_open(design)
-    findings += _internal_3v3_fights_regulator(design) + _vref_unsupplied(design)
+    findings += _internal_3v3_fights_regulator(design) + _internal_3v3_on_other_rail(design) + _vref_unsupplied(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue
