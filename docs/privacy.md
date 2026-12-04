@@ -5,6 +5,7 @@ VelaTrace has no backend and no telemetry. It is offline by default: network use
 - **Optional AI provider calls** (**Explain with AI**): go only to the HTTPS endpoint you configure, using your own API key.
 - **Optional JLCPCB parts-list download** (BOM Basic/Extended hints): a one-off download of a public CSV from a third-party GitHub Pages site, which can see your IP address and user agent. See [BOM](bom.md) for sources and licence status.
 - **Optional provider-side search** (for example Groq search, which uses Tavily): processed by the provider and its search services outside the plugin, under their terms.
+- **Optional update check**: one plain `GET` to `api.github.com` for VelaTrace's public releases list. Automatic checks are off until you say yes once; see [Update check](#update-check-optional).
 - **Installation downloads** (the plugin source and Python packages) are separate from runtime activity.
 
 VelaTrace connects to KiCad through local IPC. Routing (Vela-routing) runs inside the plugin's own Python process and makes no network requests.
@@ -49,3 +50,13 @@ Two buttons in the **JLCPCB…** window and **Run heavy checks** use the network
 - **Run heavy checks** (footprint fit) asks first: "Look up N parts on easyeda.com (and DigiKey for M)?" with **Cached only** as the offline choice. It sends one `GET` per LCSC part number to `easyeda.com` (the component endpoint the LCSC/EasyEDA parts pages use; undocumented), at most one per second and 200 per run, 1 MB each; the parsed pads are cached in `part-fit/easyeda.json`. Only if you set up your own DigiKey developer app under Setup, parts that are not on LCSC are searched at `api.digikey.com` by part number or value (a token request, then one keyword search per part, at least 0.6 seconds apart, 50 per run) with your client ID and secret; the answer is kept in memory for that run only and never saved. Your answers about which part a footprint is are remembered per board in `part-fit/choices.json`. No board, file name or reference is sent.
 
 All three use verified TLS to the fixed hosts above only, refuse redirects, and have size and time limits. Delete the `jlc-catalog`, `jlc-live` and `part-fit` folders to remove the data. **Write LCSC to board** and **Export JLCPCB files…** are local: the first makes the usual recovery copy in `.velatrace/backups`, the second runs `kicad-cli` on a temporary copy that is deleted afterwards.
+
+## Update check (optional)
+
+**Check for updates** sends one `GET` to `https://api.github.com/repos/F-Blaze/VelaTrace/releases` (prereleases included) with a `VelaTrace-update-check` User-Agent. No cookie, account, installation ID, board, file name or settings are sent; GitHub sees your IP address and that request. It uses verified TLS, refuses redirects, stops after 6 seconds and reads at most 2 MB. If you are offline it says it couldn't check and nothing else happens.
+
+- **Manual check** (from the menu) always runs when you click it.
+- **Automatic check** runs only after you answer yes to the one-time question, at most once a day; within the day the cached answer is reused without contacting GitHub. Answering no (or closing the question) keeps it off.
+- Your answer and the last result (version, release link, notes, time) are stored in `updates.json` in the config folder. Delete it to be asked again.
+
+VelaTrace never downloads or installs updates itself. When a newer release exists it shows the release notes and tells you to update from KiCad's **Plugin and Content Manager**, with a link to the release zip on GitHub.

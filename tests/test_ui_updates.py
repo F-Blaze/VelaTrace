@@ -44,11 +44,14 @@ class UpdatesUiTests(unittest.TestCase):
     def toasts(self):
         return [t for t in self.window.centralWidget().findChildren(Toast) if t.isVisible()]
 
-    def test_placeholder_has_the_agreed_shape_and_no_network(self):
+    def test_the_agreed_shape_without_network(self):
         folder = Path(self.temp.name)
+
+        def offline():
+            raise OSError("offline")
         self.assertIsNone(updates.auto_check_setting(folder))
-        self.assertIsNone(updates.check_for_updates(folder, manual=False))  # not opted in
-        info = updates.check_for_updates(folder, manual=True)
+        self.assertIsNone(updates.check_for_updates(folder, manual=False, fetch=offline))  # not opted in
+        info = updates.check_for_updates(folder, manual=True, fetch=offline)
         self.assertEqual(set(info), {"current", "latest", "is_newer", "release_url", "download_url",
                                      "notes_markdown", "published_at", "error"})
         self.assertFalse(info["is_newer"])
