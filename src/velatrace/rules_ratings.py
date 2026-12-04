@@ -266,6 +266,39 @@ def check_resistor_power_rating(snapshot: DesignSnapshot) -> list[Finding]:
     return findings
 
 
+# --- cap.dc_bias -----------------------------------------------------------------------------
+
+# Bulk ceramics in the smallest cases are 4-6.3 V X5R parts that keep only about 20-30 % of their value at 5 V
+# (DC-bias curves of Murata GRM155R60J106 / GRM188R60J226 and equivalents).
+_DC_BIAS_MIN_F = {"0402": Decimal("10e-6"), "0603": Decimal("22e-6")}
+
+
+def check_cap_dc_bias(snapshot: DesignSnapshot) -> list[Finding]:
+    design = _Design(snapshot)
+    lossy = []
+    for cap in design.of_kind("capacitor"):
+        ends, case = two_terminal_nets(cap), package_of(cap.footprint)
+        value = parse_value(cap.value, "capacitor")
+        if (cap.dnp or not ends or case not in _DC_BIAS_MIN_F or not value or value.value < _DC_BIAS_MIN_F[case]
+                or re.search(r"CP_|ELEC|TANT", cap.footprint, re.IGNORECASE)):
+            continue
+        rail = next((net for net in ends if net not in design.grounds), None)
+        volts = rail_voltage(rail) if rail else None
+        if volts is not None and volts >= Decimal("4.5") and any(net in design.grounds for net in ends):
+            lossy.append((cap, case, rail, volts))
+    if not lossy:
+        return []
+    refs = tuple(sorted(cap.reference for cap, *_ in lossy))
+    shown = "; ".join(f"{cap.reference} {cap.value} {case} on {rail}" for cap, case, rail, _ in lossy[:6])
+    return [Finding(
+        "cap.dc_bias", Severity.INFO,
+        f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: bulk ceramics in tiny cases lose most of their value at "
+        f"{max(volts for *_, volts in lossy):g} V", refs, tuple(sorted({rail for _, _, rail, _ in lossy})),
+        f"{shown}: ceramics this large in these cases are 4-6.3 V X5R parts that keep only about 20-30 % of their "
+        "capacitance at 5 V DC bias, so the rail gets far less bulk than drawn.",
+        "Use a larger case (0805/1206) or a higher-voltage part, or add capacitance, and check the DC-bias curve.")]
+
+
 # --- usb.vbus_capacitance ---------------------------------------------------------------------
 
 _USB_TEXT = re.compile(r"USB", re.IGNORECASE)

@@ -2117,6 +2117,7 @@ RULES: dict[str, Check] = {
     "power.rail_split": _sibling("rules_ratings", "check_rail_split"),
     "usb.esd_missing": _sibling("rules_ratings", "check_usb_esd"),
     "usb.shield_floating": _sibling("rules_ratings", "check_usb_shield"),
+    "cap.dc_bias": _sibling("rules_ratings", "check_cap_dc_bias"),
     "mcu.backup_pin_source": _sibling("rules_circuit", "check_backup_pin_source"),
     "connector.qwiic_pinout": _sibling("rules_ratings", "check_qwiic_pinout"),
     "transistor.p_low_side": _sibling("rules_ratings", "check_p_low_side"),
@@ -2188,6 +2189,7 @@ BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
                         "connector.usbc_cc_missing",
                         # USB port ESD (2026-12): keyed on 14 seen boards as other:usb-esd-missing, never acceptable.
                         "usb.esd_missing", "mcu.backup_pin_source", "usb.shield_floating",
+                        "cap.dc_bias",
                         # Placement check: right about 3 in 10 times on boards whose reviewers judged
                         # placement (holdouts 3-5, 2026-11); the distance does not separate real from noise.
                         "decoupling.far"})

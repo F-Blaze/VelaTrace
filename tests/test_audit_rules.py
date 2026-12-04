@@ -1487,3 +1487,14 @@ def test_usb_shell_left_unconnected():
                                    (Pin("A4", "VBUS", "VBUS"), Pin("A1", "GND", "GND"), Pin("S1", shell, "SHIELD")))
     assert [f.refs for f in check_usb_shield(DesignSnapshot((conn("unconnected-(J1-SHIELD-PadS1)"),), "t"))] == [("J1",)]
     assert check_usb_shield(DesignSnapshot((conn("GND"),), "t")) == []
+
+
+def test_bulk_ceramic_in_a_tiny_case_on_5v():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_cap_dc_bias
+    cap = lambda value, fp, rail: Component("C1", value, fp, (Pin("1", rail), Pin("2", "GND")))
+    found = lambda *a: [f.refs for f in check_cap_dc_bias(DesignSnapshot((cap(*a),), "t"))]
+    assert found("10uF", "Capacitor_SMD:C_0402_1005Metric", "+5V") == [("C1",)]
+    assert found("10uF", "Capacitor_SMD:C_0805_2012Metric", "+5V") == []
+    assert found("10uF", "Capacitor_SMD:C_0402_1005Metric", "+3V3") == []
+    assert found("1uF", "Capacitor_SMD:C_0402_1005Metric", "+5V") == []

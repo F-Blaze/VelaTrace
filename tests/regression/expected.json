@@ -90,6 +90,15 @@
    "nets": []
   },
   {
+   "rule": "cap.dc_bias",
+   "refs": [
+    "C24"
+   ],
+   "nets": [
+    "+5V"
+   ]
+  },
+  {
    "rule": "connector.power_unprotected",
    "refs": [
     "J1"
