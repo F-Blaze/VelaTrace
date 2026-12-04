@@ -198,12 +198,13 @@ def test_polarized_words_fire(fields):
     assert found(POLAR, c(lib_id="Device:C", **fields)) == [(POLAR, ("C1",))]
 
 
-def test_polarized_footprint_fires_only_when_its_plus_pad_is_on_ground():
-    for fp in ("Capacitor_SMD:CP_Elec_6.3x5.4", "Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B"):
+def test_polarized_footprint_with_a_non_polar_symbol():
+    for fp in ("Capacitor_SMD:CP_Elec_6.3x5.4", "Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B", "Capacitor_SMD:C_Elec_5x5.4"):
         reversed_ = part("C1", "220uF", fp, ("1", "GND"), ("2", "+12V"), fields={"lib_id": "Device:C"})
-        assert found(POLAR, reversed_) == [(POLAR, ("C1",))], fp
+        assert [(f.severity, f.refs) for f in rules(design(reversed_), POLAR)] == [(Severity.WARNING, ("C1",))], fp
         right = part("C1", "220uF", fp, ("1", "+12V"), ("2", "GND"), fields={"lib_id": "Device:C"})
-        assert found(POLAR, right) == [], fp  # the footprint marks + on the board
+        # Right only by luck of pin numbering: the schematic shows no + side.
+        assert [(f.severity, f.refs) for f in rules(design(right), POLAR)] == [(Severity.INFO, ("C1",))], fp
 
 
 @pytest.mark.parametrize("comp", [

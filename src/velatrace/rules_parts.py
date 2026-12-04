@@ -478,7 +478,7 @@ def _polar_part(comp: Component) -> bool:
 
 
 def check_polarized_symbol(snapshot: DesignSnapshot) -> list[Finding]:
-    findings = []
+    findings, unmarked = [], []
     for comp in snapshot.components:
         lib_id = comp.fields.get("lib_id", "")
         if not lib_id or ar.part_kind(comp) != "capacitor" or not _NONPOLAR_SYMBOL.fullmatch(lib_id.rsplit(":", 1)[-1]):
@@ -490,7 +490,7 @@ def check_polarized_symbol(snapshot: DesignSnapshot) -> list[Finding]:
         if reason is None:
             reason = next((f"'{text}' names a polarized capacitor" for text in texts
                            if _POLAR_WORDS.search(text) and not _NOT_POLAR.search(text)), None)
-        if comp.footprint.rsplit(":", 1)[-1].upper().startswith("CP_"):
+        if re.match(r"CP_|C_ELEC|CAPAE", comp.footprint.rsplit(":", 1)[-1].upper()):
             # The footprint marks + (pad 1), so the board is marked; the risk is that pad 1 landed on ground,
             # since a non-polar symbol's pin 1 is arbitrary.
             pads = {pin.number: pin.net for pin in comp.pins}
@@ -503,6 +503,8 @@ def check_polarized_symbol(snapshot: DesignSnapshot) -> list[Finding]:
                     f"{comp.reference} uses non-polar symbol {lib_id} on polarized footprint {comp.footprint}; "
                     f"footprint pad 1 (+) is on {plus}, pad 2 (-) on {minus}.",
                     "Use a polarized symbol (for example Device:C_Polarized) with + on the supply side."))
+            elif not comp.dnp:
+                unmarked.append(comp.reference)
             continue
         if reason:
             findings.append(Finding(
@@ -511,6 +513,15 @@ def check_polarized_symbol(snapshot: DesignSnapshot) -> list[Finding]:
                 f"{comp.reference} uses symbol {lib_id} and footprint {comp.footprint} but {reason}, so the board "
                 "has no polarity mark.",
                 "Use a polarized symbol and footprint (for example Device:C_Polarized, CP_*) so + is marked."))
+    if unmarked:
+        # Polarity is right only because pad 1 happened to land on the higher net; the schematic shows no +.
+        refs = tuple(sorted(unmarked, key=_ref_order))
+        findings.append(Finding(
+            "part.polarized_symbol", Severity.INFO,
+            f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: electrolytic footprint drawn with a non-polar symbol",
+            refs, (), f"{len(refs)} capacitor{'s' if len(refs) > 1 else ''} on polarized electrolytic footprints use a "
+            "non-polar symbol: the schematic shows no + side, so polarity depends on which pin happened to be pin 1.",
+            "Use a polarized symbol (Device:C_Polarized) for electrolytics, with + on the higher-voltage net."))
     # The reverse: a polarized symbol on a plain ceramic chip footprint. Ceramics have no polarity, but the symbol
     # invites a tantalum or electrolytic buyer, and nothing on the board marks +.
     ceramic = [comp.reference for comp in snapshot.components
