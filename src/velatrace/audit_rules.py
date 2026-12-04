@@ -1545,6 +1545,17 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
                 (supply[0], ground[0]),
                 f"{res.reference} value '{res.value}' connects {supply[0]} directly to {ground[0]}.",
                 f"Give {res.reference} its intended value, or remove it if it is a leftover jumper."))
+        crystal = next((comp for comp, _ in design.nodes[nets[0]] if design.kind[comp.reference] == "crystal"
+                        and any(other is comp for other, _ in design.nodes[nets[1]])), None)
+        if crystal is not None and not res.dnp:
+            findings.append(Finding(
+                "value.zero_ohm_short", Severity.WARNING,
+                f"{res.reference} (0 Ω) shorts crystal {crystal.reference}", (res.reference, crystal.reference),
+                tuple(nets),
+                f"{res.reference} value '{res.value}' joins {nets[0]} and {nets[1]}, the two ends of {crystal.reference} "
+                f"({crystal.value}), so the crystal cannot oscillate. A resistor across a crystal is a high-value bias "
+                "resistor (megohms), if one is needed at all.",
+                f"Give {res.reference} the bias value the oscillator asks for, or mark it DNP."))
     unset, order_only, placeholders, unmarked = [], {}, [], []
     for comp in snapshot.components:
         value, kind = comp.value.strip(), design.kind[comp.reference]

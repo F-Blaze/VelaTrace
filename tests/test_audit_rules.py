@@ -570,6 +570,16 @@ def test_zero_ohm_short_and_unset_values():
                         part("NT1", "~", "NetTie:NetTie-2_SMD_Pad0.5mm", ("1", "A"), ("2", "B"))), "value") == []
 
 
+def test_zero_ohm_across_a_crystal():
+    xtal = part("Y3", "32.768kHz", "Crystal:Crystal_SMD_3215-2Pin_3.2x1.5mm", ("1", "XTAL_N"), ("2", "XTAL_P"))
+    chip = ic("U1", ("3", "XTAL_N", "XTAL_32K_N"), ("4", "XTAL_P", "XTAL_32K_P"))
+    found = rules(design(chip, cap(), xtal, res("R9", "XTAL_N", "XTAL_P", "0R")), "value.zero_ohm_short")
+    assert [(f.severity, f.refs, f.nets) for f in found] == [(Severity.WARNING, ("R9", "Y3"), ("XTAL_N", "XTAL_P"))]
+    for quiet in (res("R9", "XTAL_N", "XTAL_P", "10M"), dataclasses.replace(res("R9", "XTAL_N", "XTAL_P", "0R"), dnp=True),
+                  res("R9", "XTAL_N", "GND", "0R")):
+        assert rules(design(chip, cap(), xtal, quiet), "value.zero_ohm_short") == []
+
+
 def values_missing(*parts):
     return [(f.severity, f.refs) for f in rules(design(ic(), cap(), *parts), "value.missing")]
 
