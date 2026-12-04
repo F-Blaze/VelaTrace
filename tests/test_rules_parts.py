@@ -465,3 +465,11 @@ def test_ca45_tantalum_code_against_the_value():
     assert found(MISMATCH, tant("10uFx16V", "CA45-B010K107T")) == [(MISMATCH, ("C4",))]   # 107 = 100 uF
     assert found(MISMATCH, tant("22u", "CA45-B016K226T")) == []
 
+
+@pytest.mark.parametrize("value,footprint,hit", [
+    ("G5LE-14-CF DC24", "Relay_THT:Relay_SPDT_Finder_40.11", True), ("40.52", "Relay_THT:Relay_DPDT_Omron_G5V-2", True),
+    ("G5RL-1A-E-HR DC5", "Relay_THT:Relay_SPST_Omron_G2RL-1A-E", False), ("Relay_SPDT", "Relay_THT:Relay_SPDT_Finder_36.11", False),
+    ("SRD-05VDC-SL-C", "Relay_THT:Relay_SPDT_SANYOU_SRD_Series_Form_C", False)])
+def test_relay_value_and_footprint_from_different_makers(value, footprint, hit):
+    relay = part("K1", value, footprint, ("1", "A"), ("2", "B"))
+    assert bool([f for f in rules(design(relay), MISMATCH) if "relay footprint" in f.title]) is hit

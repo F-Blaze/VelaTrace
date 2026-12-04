@@ -184,7 +184,7 @@ def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             "and the BOM orders another.",
             f"Make the Value and {name} name the same part (or note the substitute on purpose)."))
     findings += (_type_mismatch(snapshot) + _coded_mismatch(snapshot) + _case_too_small(snapshot)
-                 + _voltage_code_mismatch(snapshot) + _regulator_suffix(snapshot))
+                 + _voltage_code_mismatch(snapshot) + _regulator_suffix(snapshot) + _relay_maker(snapshot))
     for comp, name, text in package:
         chip = ar.part_kind(comp) in {"resistor", "capacitor"}
         thing = "a surface-mount chip part" if chip else "a surface-mount (DPAK/D2PAK) regulator"
@@ -412,6 +412,32 @@ def _regulator_suffix(snapshot: DesignSnapshot) -> list[Finding]:
                     "Order the version whose package matches the footprint, or change the footprint."))
             break
     return findings
+
+
+# Relay series that name their maker: Omron G2RL/G5LE/G5NB/G6K..., Finder 40.11/32.21...; and the maker a KiCad
+# relay footprint names (Relay_SPDT_Finder_40.11, Relay_SPST_Omron_G2RL-1A-E).
+_RELAY_SERIES = (("Omron", re.compile(r"G\d[A-Z]{1,3}\d?-")), ("Finder", re.compile(r"\d\d\.\d\d(?:\.\d)?(?![0-9])")))
+_RELAY_LAND_MAKER = re.compile(r"(?i)(?:^|:)Relay_\w*?_(Omron|Finder|Hongfa|Panasonic|Schrack|Tianbo|SANYOU|Fujitsu)_")
+
+
+def _relay_maker(snapshot: DesignSnapshot) -> list[Finding]:
+    """A relay whose Value is one maker's series but whose footprint is another maker's relay: the pin layouts
+    of different makers' relays rarely match."""
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for comp in snapshot.components:
+        land = _RELAY_LAND_MAKER.search(comp.footprint)
+        maker = next((name for name, series in _RELAY_SERIES if series.match(comp.value.strip().upper())), None)
+        if comp.dnp or not land or maker is None or land.group(1).lower() == maker.lower():
+            continue
+        groups.setdefault((comp.value.strip(), maker, land.group(1)), []).append(comp.reference)
+    return [Finding(
+        "part.mpn_value_mismatch", Severity.WARNING,
+        f"{', '.join(sorted(refs, key=_ref_order)[:6])}: {maker} relay {value} on a {land} relay footprint",
+        tuple(sorted(refs, key=_ref_order)), (),
+        f"Value '{value}' is a {maker} relay, but the footprint is a {land} part; relays of different makers rarely "
+        "share a pin layout, so the ordered part may not fit or may be wired to the wrong pins.",
+        f"Use the {maker} relay's footprint, or change the Value to the {land} relay the board is laid out for.")
+        for (value, maker, land), refs in groups.items()]
 
 
 def _ref_order(ref: str) -> tuple[str, int]:
