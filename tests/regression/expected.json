@@ -33,15 +33,6 @@
  ],
  "cm5-carrier-board": [
   {
-   "rule": "connector.power_unprotected",
-   "refs": [
-    "J7"
-   ],
-   "nets": [
-    "/CM5_5V"
-   ]
-  },
-  {
    "rule": "decoupling.missing",
    "refs": [
     "U1",
@@ -58,6 +49,17 @@
    ],
    "nets": [
     "/PCIe_PWR_EN"
+   ]
+  },
+  {
+   "rule": "usb.esd_missing",
+   "refs": [
+    "J2",
+    "Conn2"
+   ],
+   "nets": [
+    "/USB2_N",
+    "/USB2_P"
    ]
   }
  ],
@@ -88,6 +90,15 @@
    "nets": []
   },
   {
+   "rule": "cap.dc_bias",
+   "refs": [
+    "C24"
+   ],
+   "nets": [
+    "+5V"
+   ]
+  },
+  {
    "rule": "connector.power_unprotected",
    "refs": [
     "J1"
@@ -110,6 +121,13 @@
    "refs": [
     "D2",
     "D3"
+   ],
+   "nets": []
+  },
+  {
+   "rule": "value.nonstandard",
+   "refs": [
+    "R25"
    ],
    "nets": []
   }
@@ -151,13 +169,6 @@
   {
    "rule": "value.missing",
    "refs": [
-    "D1"
-   ],
-   "nets": []
-  },
-  {
-   "rule": "value.missing",
-   "refs": [
     "U17"
    ],
    "nets": []
@@ -171,6 +182,17 @@
    ],
    "nets": [
     "Net-(J1-VBUS)"
+   ]
+  },
+  {
+   "rule": "usb.esd_missing",
+   "refs": [
+    "J1",
+    "U2"
+   ],
+   "nets": [
+    "/D+",
+    "/D-"
    ]
   }
  ],
@@ -229,16 +251,7 @@
    "nets": []
   }
  ],
- "shipometer-i2c-imu": [
-  {
-   "rule": "value.missing",
-   "refs": [
-    "J201",
-    "J301"
-   ],
-   "nets": []
-  }
- ],
+ "shipometer-i2c-imu": [],
  "stm32f407-mvcu": [
   {
    "rule": "bom.value_normalise",
@@ -260,20 +273,6 @@
     "C28"
    ],
    "nets": []
-  },
-  {
-   "rule": "connector.power_unprotected",
-   "refs": [
-    "J11",
-    "J12",
-    "J6",
-    "J7",
-    "J8",
-    "J17"
-   ],
-   "nets": [
-    "+5V"
-   ]
   },
   {
    "rule": "connector.power_unprotected",
@@ -304,6 +303,16 @@
    ]
   },
   {
+   "rule": "mcu.backup_pin_source",
+   "refs": [
+    "U2",
+    "D8",
+    "D9",
+    "D10"
+   ],
+   "nets": []
+  },
+  {
    "rule": "value.missing",
    "refs": [
     "D1",
@@ -327,16 +336,6 @@
   }
  ],
  "stm32l432-buck-vs-ldo": [
-  {
-   "rule": "connector.power_unprotected",
-   "refs": [
-    "J6",
-    "J7"
-   ],
-   "nets": [
-    "/VCC"
-   ]
-  },
   {
    "rule": "value.missing",
    "refs": [
@@ -388,24 +387,23 @@
  ],
  "usb2-hub-mtt": [
   {
-   "rule": "value.missing",
+   "rule": "usb.vbus_capacitance",
    "refs": [
-    "D1",
-    "D10",
-    "D11",
-    "D12",
-    "D13",
-    "D14",
-    "D2",
-    "D3",
-    "D4",
-    "D5",
-    "D6",
-    "D7",
-    "D8",
-    "D9"
+    "J5",
+    "C10",
+    "C11",
+    "C12",
+    "C30",
+    "C31",
+    "C5",
+    "C6",
+    "C7",
+    "C8",
+    "C9"
    ],
-   "nets": []
+   "nets": [
+    "5V"
+   ]
   }
  ]
 }
