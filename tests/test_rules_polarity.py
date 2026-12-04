@@ -277,3 +277,19 @@ def test_rail_label_contradicted_by_its_fixed_regulator_is_not_a_mismatch():
                ("1", "GND", "GND", "power_in"))
     assert found("power.rail_voltage_mismatch", ldo, mcu) == []
     assert found("power.rail_voltage_mismatch", mcu) == ["power.rail_voltage_mismatch"]
+
+
+def _relay_indicator(led_part, emitter="GND"):
+    resistor = part("R11", "330R", "Resistor_SMD:R_0603_1608Metric", ("1", "+5V"), ("2", "LEDK"))
+    switch = part("Q1", "S8050", "Package_TO_SOT_SMD:SOT-23", ("1", "COIL", "C"), ("2", "BASE", "B"), ("3", emitter, "E"))
+    return design(led_part, resistor, switch)
+
+
+def test_led_cathode_fed_from_rail_anode_on_low_side_switch_is_info():
+    hits = rules(_relay_indicator(led("COIL", "LEDK", ref="D2")), "polarity.reversed")
+    assert [(f.refs, f.severity) for f in hits] == [(("D2", "R11", "Q1"), Severity.INFO)]
+
+
+def test_led_behind_switch_quiet_when_forward_or_switch_not_to_ground():
+    assert rules(_relay_indicator(led("LEDK", "COIL", ref="D2")), "polarity.reversed") == []
+    assert rules(_relay_indicator(led("COIL", "LEDK", ref="D2"), emitter="OUT"), "polarity.reversed") == []

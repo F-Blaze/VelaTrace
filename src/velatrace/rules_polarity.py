@@ -101,6 +101,39 @@ def _cap_pins(comp: Component) -> tuple[Pin, Pin] | None:
     return None
 
 
+def _led_reversed_behind_switch(design, comp: Component, anode: Pin, cathode: Pin) -> Finding | None:
+    """An LED fed from a positive rail through one resistor into its cathode, with the anode on ground or on the
+    collector/drain of a low-side switch: it is reverse-biased whenever it should light."""
+    if not anode.net or not cathode.net:
+        return None
+    feed = [other for other, _ in design.nodes.get(cathode.net, ()) if other is not comp]
+    if len(feed) != 1 or design.kind[feed[0].reference] != "resistor":
+        return None
+    rail = next((net for net in ar.two_terminal_nets(feed[0]) or () if net != cathode.net), None)
+    if not rail or not _positive_rail(rail):
+        return None
+    switch = None
+    if not ar.is_ground(anode.net):
+        for other, pin in design.nodes.get(anode.net, ()):
+            if design.kind[other.reference] != "transistor" or not re.fullmatch(r"C|D|COLLECTOR|DRAIN", _pin_name(pin)):
+                continue
+            returns = [p for p in other.pins if re.fullmatch(r"E|S|EMITTER|SOURCE", _pin_name(p))]
+            if returns and all(ar.is_ground(p.net) for p in returns):
+                switch = other
+                break
+        if switch is None:
+            return None
+    sink = f"the collector/drain of low-side switch {switch.reference}" if switch else anode.net
+    return Finding(
+        "polarity.reversed", Severity.INFO,
+        f"{comp.reference} looks installed backwards: its cathode is fed from {rail} through {feed[0].reference}",
+        (comp.reference, feed[0].reference, *([switch.reference] if switch else [])), (rail, anode.net),
+        f"{comp.reference} ({comp.value}) cathode (pin {cathode.number}) reaches {rail} through {feed[0].reference} "
+        f"({feed[0].value}) and its anode (pin {anode.number}) is on {sink}, so it is reverse-biased whenever it "
+        "should light.",
+        f"Swap {comp.reference}'s anode and cathode (or flip its footprint polarity).")
+
+
 def check_polarity_reversed(snapshot: DesignSnapshot) -> list[Finding]:
     """LEDs and polarized capacitors sitting backwards across ground and a positive rail."""
     design = ar._Design(snapshot)
@@ -115,6 +148,9 @@ def check_polarity_reversed(snapshot: DesignSnapshot) -> list[Finding]:
             anodes, cathodes = found
             if all(ar.is_ground(pin.net) for pin in anodes) and all(_positive_rail(pin.net) for pin in cathodes):
                 findings.append(_reversed_finding(comp, "LED", anodes[0], cathodes[0], anodes[0].net, cathodes[0].net))
+            elif (len(comp.pins) == 2 and len(anodes) == len(cathodes) == 1
+                  and (behind := _led_reversed_behind_switch(design, comp, anodes[0], cathodes[0]))):
+                findings.append(behind)
         elif kind == "capacitor" and _POLAR_CAP.search(_text(comp)) and (found := _cap_pins(comp)):
             pos, neg = found
             if ar.is_ground(pos.net) and _positive_rail(neg.net):
