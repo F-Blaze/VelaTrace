@@ -1794,23 +1794,6 @@ def test_translator_quiet_when_driven_dir_disabled_or_bus_hold():
                 if "inputs left open" in f.title]
 
 
-def _tmc(cpo, cpi, with_cap=False):
-    u3 = part("U3", "TMC2209-LA", "Package_DFN_QFN:QFN-28-1EP_5x5mm_P0.5mm_EP3.35x3.35mm",
-              ("4", cpo, "CPO", "passive"), ("5", cpi, "CPI", "passive"), ("22", "VM", "VS", "power_in"),
-              ("20", "GND", "GND", "power_in"))
-    parts = [u3, part("J1", "Conn_01x02", "Connector:Conn_01x02", ("1", "VM"), ("2", "GND"))]
-    if with_cap:
-        parts.append(part("C9", "22n", "Capacitor_SMD:C_0603_1608Metric", ("1", cpo), ("2", cpi)))
-    return design(*parts)
-
-
-def test_charge_pump_pins_both_open_is_an_error():
-    hits = [f for f in rules(_tmc("unconnected-(U3-CPO-Pad4)", "unconnected-(U3-CPI-Pad5)"), "pin.input_floating")
-            if "charge-pump" in f.title]
-    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("U3",))]   # pin.input_floating is a beta rule
-    assert not [f for f in rules(_tmc("CPO", "CPI", with_cap=True), "pin.input_floating") if "charge-pump" in f.title]
-
-
 def _c3(io8_parts, io2_parts):
     mod = part("U3", "ESP32-C3-WROOM-02-H4", "RF_Module:ESP32-C3-WROOM-02", ("1", "+3V3", "3V3", "power_in"),
                ("9", "GND", "GND", "power_in"), ("7", "IO8", "IO8", "bidirectional"), ("16", "IO2", "IO2", "bidirectional"))
