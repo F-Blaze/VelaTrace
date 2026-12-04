@@ -482,3 +482,20 @@ def test_relay_coil_voltage_quiet_without_a_switch_for_ssr_modules_and_dnp():
     assert found("relay.coil_voltage", gone, nmos()) == []
     # both coil nets are rails
     assert found("relay.coil_voltage", relay(value="SRD-05VDC-SL-C", nets=("+12V", "+5V")), nmos()) == []
+
+
+def _led_chain(r1="R-10k-0402", r2="R-10k-0402", rail="+60V", pins=(("1", "GND", "C"), ("2", "LA", "A"))):
+    led = part("D3", "LED Red", "LED_SMD:LED_0603_1608Metric", *pins)
+    return design(led, part("R10", r1, "Resistor_SMD:R_0402_1005Metric", ("1", "LA"), ("2", "MID")),
+                  part("R6", r2, "Resistor_SMD:R_0402_1005Metric", ("1", "MID"), ("2", rail)))
+
+
+def test_two_resistors_in_series_each_over_their_rating_fire_once():
+    hits = rules(_led_chain(), "resistor.power_rating")
+    assert [(f.refs, f.severity) for f in hits] == [(("R10", "R6", "D3"), Severity.WARNING)]
+
+
+def test_two_resistor_chain_within_rating_or_unknown_rail_is_quiet():
+    assert rules(_led_chain(rail="+12V"), "resistor.power_rating") == []
+    assert rules(_led_chain(rail="LED_FEED"), "resistor.power_rating") == []
+    assert rules(_led_chain(r1="R-100k-0402", r2="R-100k-0402"), "resistor.power_rating") == []

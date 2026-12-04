@@ -198,12 +198,21 @@ def _canonical_prefix(prefix: str, kind: str) -> str | None:
     return prefix if prefix in _ALLOWED_PREFIX[kind] else None
 
 
+_KIND_VALUE_SIZE = re.compile(r"([RCL])-(\d+(?:\.\d+)?[pnumkKMRµμ]?\d*[FH]?)-(0201|0402|0603|0805|1206|1210|2010|2512)")
+_KIND_LETTER = {"resistor": "R", "capacitor": "C", "inductor": "L"}
+
+
 def parse_value(text: str, kind: str) -> ParsedValue | None:
     """Parse passive value text such as 4k7, 4.7k, 4700, 10u, 100nF 50V X7R, 0R, 1k 1%,
     4,7uF (comma decimal), 10 kΩ, 2R2, '0402 10uF' (package/kind words are ignored)."""
     if kind not in _UNIT or not isinstance(text, str) or len(text) > 120:
         return None
     text = re.sub(r"(?<=\d),(?=\d)", ".", text.strip())  # European decimal comma
+    # Library-style names: 'R-470R-0402', 'C-1u-0402' (kind letter, value, chip size).
+    if named := _KIND_VALUE_SIZE.fullmatch(text):
+        if named.group(1).upper() != _KIND_LETTER.get(kind):
+            return None
+        text = f"{named.group(2)} {named.group(3)}"
     tokens = [token for token in re.split(r"[\s,;_]+|(?<!\d)/|/(?!\d)", text)
               if token and token.upper() not in _IGNORED_VALUE_WORDS]
     if len(tokens) > 1 and re.fullmatch(r"\d+(?:\.\d+)?", tokens[0]) and re.fullmatch(

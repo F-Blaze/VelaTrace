@@ -1633,3 +1633,11 @@ def test_stm32_vref_plus_with_only_a_capacitor():
     vref = lambda net: [f.refs for f in check_power_unconnected(DesignSnapshot((mcu(net), cap(net)), "t")) if "VREF+" in f.title]
     assert vref("Net-(U1-VREF+)") == [("U1", "C8")]
     assert vref("+3V3A") == []   # shared with VDDA
+
+
+def test_dnp_connector_is_not_a_power_entry():
+    import dataclasses
+    jack = part("J1", "Conn_01x02", "Connector_JST:JST_PH_B2B-PH-K_1x02_P2.00mm_Vertical", ("1", "+12V"), ("2", "GND"))
+    load = ic("U1", ("3", "+12V", "VIN", "power_in"))
+    assert rules(design(jack, load), "connector.power_unprotected")
+    assert rules(design(dataclasses.replace(jack, dnp=True), load), "connector.power_unprotected") == []

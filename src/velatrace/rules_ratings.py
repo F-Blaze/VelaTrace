@@ -136,7 +136,7 @@ _PACKAGE_WATTS = {"0201": Decimal("0.05"), "0402": Decimal("0.0625"), "0603": De
 _LED_HIGH = re.compile(r"(?<![A-Z])(?:BLUE|GREEN|WHITE|RGB)(?![A-Z])", re.IGNORECASE)
 _LED_LOW = re.compile(r"(?<![A-Z])(?:RED|YELLOW|ORANGE|AMBER)(?![A-Z])", re.IGNORECASE)
 _ANODE = re.compile(r"A|ANODE")
-_CATHODE = re.compile(r"K|CATHODE")
+_CATHODE = re.compile(r"K|C|CATHODE")
 
 
 def _forward_volts(led: Component) -> Decimal | None:
@@ -258,9 +258,56 @@ def _sense_resistor_power(design: _Design) -> list[Finding]:
     return findings
 
 
+def _chained_led_resistors(design: _Design) -> list[Finding]:
+    """An LED to ground fed from a rail through two resistors in series (R-R-LED): each resistor's own I^2 R
+    against its package rating."""
+    findings = []
+    for led in design.of_kind("led"):
+        if led.dnp or len(led.pins) != 2:
+            continue
+        for anode, cathode, vf in led_branches(led, _forward_volts(led)):
+            first = _series_resistor(design, anode) if cathode in design.grounds else None
+            if first is None or rail_voltage(first[1]) is not None:
+                continue
+            nodes = design.nodes.get(first[1], ())
+            others = [comp for comp, _ in nodes if comp is not first[0]]
+            if len(nodes) != 2 or len(others) != 1 or design.kind[others[0].reference] != "resistor":
+                continue
+            second = others[0]
+            ends = two_terminal_nets(second)
+            rail = next((net for net in ends or () if net != first[1]), None)
+            volts = rail_voltage(rail) if rail else None
+            chain = (first[0], second)
+            if (volts is None or rail in design.grounds or any(res.dnp for res in chain) or volts <= vf
+                    or any((parsed := parse_value(res.value, "resistor")) is None or parsed.power for res in chain)):
+                continue
+            ohms = [parse_resistance(res.value) for res in chain]
+            watts = [_PACKAGE_WATTS.get(package_of(res.footprint) or "") for res in chain]
+            if not all(ohms) or any(w is None for w in watts):
+                continue
+            amps = (volts - vf) / sum(ohms)
+            over = [(res, amps * amps * r, w) for res, r, w in zip(chain, ohms, watts) if amps * amps * r > w]
+            if not over:
+                continue
+            refs = tuple(res.reference for res, _, _ in over)
+            findings.append(Finding(
+                "resistor.power_rating", Severity.WARNING,
+                f"{', '.join(refs)} {'dissipates' if len(refs) == 1 else 'each dissipate'} more than "
+                f"{'its' if len(refs) == 1 else 'their'} package rating feeding {led.reference} from {rail}",
+                (*refs, led.reference), (rail,),
+                f"{led.reference} is fed from {rail} through {chain[1].reference} ({chain[1].value}) and "
+                f"{chain[0].reference} ({chain[0].value}) in series: ({volts:g} V - {vf:g} V) / {sum(ohms):g} Ω = "
+                f"{amps * 1000:.1f} mA. "
+                + "; ".join(f"{res.reference} ({package_of(res.footprint)}) dissipates {power * 1000:.0f} mW, rated "
+                            f"{float(w) * 1000:g} mW" for res, power, w in over)
+                + f" (LED drop assumed {vf:g} V).",
+                "Raise the resistance, or use larger packages or higher-power resistors."))
+    return findings
+
+
 def check_resistor_power_rating(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings = _sense_resistor_power(design)
+    findings = _sense_resistor_power(design) + _chained_led_resistors(design)
     for led in design.of_kind("led"):
         if led.dnp:
             continue

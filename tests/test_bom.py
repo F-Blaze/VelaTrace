@@ -535,3 +535,14 @@ def test_package_merge_ignores_a_footprint_that_differs_only_in_library_name():
 def test_snapeda_mp_field_is_an_mpn():
     from velatrace.bom import mpn_of
     assert mpn_of(Component("D14", "ESD", "Diode_SMD:D_0402", (), {"MP": "ESDALC6V1-1U2"})) == "ESDALC6V1-1U2"
+
+
+def test_library_style_kind_value_size_names():
+    from decimal import Decimal
+    from velatrace.audit_rules import parse_resistance
+    from velatrace.bom import parse_value
+    assert parse_value("R-470R-0402", "resistor").value == Decimal("470")
+    assert parse_value("C-1u-0402", "capacitor").value == Decimal("1e-6")
+    assert parse_value("C-1u-0402", "resistor") is None  # the kind letter must match
+    assert parse_resistance("R-4k7-0603") == Decimal("4700")
+    assert parse_resistance("C-100n-0402") is None

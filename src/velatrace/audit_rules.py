@@ -28,7 +28,7 @@ import re
 from importlib import import_module
 from typing import Callable, Iterable
 
-from .bom import lcsc_code, mpn_of, parse_value
+from .bom import _KIND_VALUE_SIZE, lcsc_code, mpn_of, parse_value
 from .findings import Finding, Severity
 from .models import Component, DesignSnapshot, Pin
 from . import rules_polarity
@@ -253,6 +253,8 @@ def parse_resistance(value: str) -> Decimal | None:
 
     SI prefixes are case-sensitive: m is milli (current sense), M is mega.
     """
+    if (named := _KIND_VALUE_SIZE.fullmatch((value or "").strip())) and named.group(1) == "R":
+        value = named.group(2)  # library-style 'R-470R-0402'
     # The trailing part ("1%", "/0.1W") may not hide a unit: "10 k" must never read as 10 Ω.
     match = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(?:([kKmMrRG])(\d*))?\s*(?:(?i:Ω|ohms?)|(?<=[kKmMG])[rR])?"
                          r"(?:(?:[\s_/]|,(?!\d))(?!\s*[kKmMrRGΩ]).*)?", value or "")
@@ -1360,6 +1362,8 @@ def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
     battery_guard = any(_CELL_PROTECTION.search(comp.value) for comp in snapshot.components if not comp.dnp)
     for conn in design.of_kind("connector"):
         nets = set(terminals(conn).values())
+        if conn.dnp:
+            continue  # not fitted: nothing plugs in there
         if _NOT_POWER_ENTRY.search(f"{conn.value} {conn.footprint}".upper()):
             continue  # card sockets, M.2, SWD/Tag-Connect: loads and programming pads
         if _DCDC_MODULE.search(conn.value.upper()):
