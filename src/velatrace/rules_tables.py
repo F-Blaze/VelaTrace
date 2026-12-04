@@ -11,7 +11,7 @@ voltage that is not stated.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from .audit_rules import _Design, _pin_text, is_supply_name, net_label, parse_resistance, two_terminal_nets
@@ -341,10 +341,63 @@ def _strap_finding(rule_ic: Component, pins: list[Pin], title: str, evidence: st
                    f"{rule_ic.reference} {', '.join(_pin_text(pin) for pin in pins)} {evidence}", fix)
 
 
+# Espressif: strap pins are latched when CHIP_PU/EN rises, so a strap must settle before EN does. A capacitor on the
+# boot strap (GPIO0; GPIO9 on the RISC-V parts) slows it: with an RC as slow as EN's, the chip can boot to download mode.
+_BOOT_STRAP = re.compile(r"(?:GPIO|IO)0|BOOT")
+_BOOT_STRAP_RISCV = re.compile(r"(?:GPIO|IO)9")
+_RISCV_ESP = re.compile(r"ESP32-?(?:C[2356]|H2)", re.IGNORECASE)
+_EN_PIN = re.compile(r"EN|CHIP_?PU|CHIP_?EN")
+_INTERNAL_PULLUP_OHMS = 45000.0
+
+
+def _rc(design: _Design, net: str) -> tuple[float, float | None]:
+    """(farads to ground, smallest pull-up ohms to a supply) on net."""
+    from .bom import parse_value
+    farads, pullups = 0.0, []
+    for comp, _ in design.nodes.get(net, ()):
+        ends = two_terminal_nets(comp) or ()
+        if design.kind[comp.reference] == "capacitor" and any(end in design.grounds for end in ends):
+            farads += float(value.value) if (value := parse_value(comp.value, "capacitor")) else 0.0
+        elif design.kind[comp.reference] == "resistor" and any(end in design.supplies for end in ends if end != net):
+            if (ohms := parse_resistance(comp.value)) is not None:
+                pullups.append(float(ohms))
+    return farads, (min(pullups) if pullups else None)
+
+
+def _slow_boot_strap(design: _Design, ic: Component) -> Finding | None:
+    strap = _BOOT_STRAP_RISCV if _RISCV_ESP.search(ic.value) else _BOOT_STRAP
+    pin = next((p for p in ic.pins if p.net and p.net not in design.grounds and any(strap.fullmatch(t) for t in _tokens(p))), None)
+    en = next((p.net for p in ic.pins if p.net and _EN_PIN.fullmatch(_pin_name(p))), None)
+    if pin is None:
+        return None
+    farads, ohms = _rc(design, pin.net)
+    if farads < 10e-9:
+        return None
+    tau = farads * (ohms or _INTERNAL_PULLUP_OHMS)
+    en_farads, en_ohms = _rc(design, en) if en else (0.0, None)
+    # A cap on EN with no pull-up here: modules carry their own (10 kOhm on WROOM/MINI modules).
+    en_tau = en_farads * (en_ohms or 10000.0) if en_farads else None
+    if en_tau is not None and tau < 0.4 * en_tau or en_tau is None and tau < 1e-3:
+        return None
+    pull = f"{ohms / 1000:g} kΩ" if ohms else "the internal ~45 kΩ pull-up"
+    against = (f"EN's RC is about {en_tau * 1000:.2g} ms" if en_tau else "EN has no RC delay")
+    finding = _strap_finding(
+        ic, [pin], "boot strap has a capacitor that can delay it past EN",
+        f"is the boot-mode strap and has {farads * 1e9:g} nF to ground with {pull}, an RC of about {tau * 1000:.2g} ms, "
+        f"while {against}. The strap is latched when EN rises, so it can still be low and the chip boots into "
+        "download mode instead of the application.",
+        "Remove the capacitor (or make it 1 nF or less), or give EN a clearly slower RC than the strap.")
+    # As slow as EN (or EN has no delay) it is a real race; somewhat faster than EN it is a margin note.
+    return finding if en_tau is None or tau >= en_tau else replace(finding, severity=Severity.INFO)
+
+
 def check_strap_pins(snapshot: DesignSnapshot) -> list[Finding]:
     """ESP32 flash pins / GPIO0 / GPIO12 and RP2040 QSPI_SS wired against the datasheet's boot rules."""
     design = _Design(snapshot)
     findings = []
+    for ic in design.of_kind("ic", "module"):
+        if not ic.dnp and "ESP32" in ic.value.upper() and (slow := _slow_boot_strap(design, ic)):
+            findings.append(slow)
     for ic in snapshot.components:
         if ic.dnp:
             continue

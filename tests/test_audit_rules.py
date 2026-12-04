@@ -1463,3 +1463,18 @@ def test_switch_transistors_and_catch_diodes_are_not_input_protection():
     assert not _protects(design, fet, {"+12V"}) and not _protects(design, catch, {"+12V"})
     assert _protects(design, series, {"+12V_IN"}) and _protects(design, shunt, {"+12V"})
     assert not _protects(design, series, {"+12V"})   # an OR-ing diode from another source protects nothing here
+
+
+def test_esp32_boot_strap_capacitor_racing_en():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.findings import Severity
+    from velatrace.rules_tables import check_strap_pins
+    esp = Component("U1", "ESP32-WROOM-32", "", (Pin("25", "/IO0", "IO0"), Pin("3", "/EN", "EN"), Pin("2", "+3V3", "3V3", "power_in")))
+    two = lambda ref, value, a, b: Component(ref, value, "", (Pin("1", a), Pin("2", b)))
+    en = (two("R1", "10k", "+3V3", "/EN"), two("C1", "1uF", "/EN", "GND"))   # 10 ms
+    slow = lambda strap_cap: [f.severity for f in check_strap_pins(DesignSnapshot(
+        (esp, *en, two("R2", "10k", "+3V3", "/IO0"), two("C2", strap_cap, "/IO0", "GND")), "t")) if "boot strap" in f.title]
+    assert slow("1uF") == [Severity.WARNING]     # 10 ms, as slow as EN
+    assert slow("470nF") == [Severity.INFO]      # 4.7 ms: margin only
+    assert slow("100nF") == []                   # 1 ms: settles well before EN
+    assert slow("1nF") == []
