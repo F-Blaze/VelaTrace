@@ -552,3 +552,27 @@ def test_qwiic_standard_or_other_jst_sh_orders_are_quiet():
     assert _qwiic(_jst(("GND", "+3V3", "SDA", "SCL"), value="Qwiic")) == []
     assert _qwiic(_jst(("SDA", "SCL", "GND", "+3V3"))) == []  # a bare JST SH part number is not a Qwiic claim
     assert _qwiic(_jst(("TX4", "RX4", "+5V", "GND"))) == []
+
+
+def _reset_net(supervisor="SGM809B-MXN3LG", header=True, series=False):
+    sup = part("U3", supervisor, "Package_TO_SOT_SMD:SOT-23", ("1", "GND", "GND", "power_in"),
+               ("2", "SUPOUT" if series else "RESET", "~{RESET}", "output"), ("3", "+5V", "VCC", "power_in"))
+    mcu = part("U2", "ATtiny13A-SS", "Package_SO:SOIC-8", ("1", "RESET", "~{RESET}/PB5", "input"),
+               ("8", "+5V", "VCC", "power_in"), ("4", "GND", "GND", "power_in"))
+    parts = [sup, mcu]
+    if header:
+        parts.append(part("J2", "AVR-ISP-6", "Connector_PinHeader_2.54mm:PinHeader_2x03_P2.54mm_Vertical",
+                          ("5", "RESET"), ("6", "GND")))
+    if series:
+        parts.append(res("R1", "SUPOUT", "RESET", "1k"))
+    return design(*parts)
+
+
+def test_push_pull_supervisor_on_programmed_reset_is_info():
+    hits = [f for f in rules(_reset_net(), "net.output_contention") if "programmer" in f.title]
+    assert [(f.refs, f.severity) for f in hits] == [(("U3", "U2", "J2"), Severity.INFO)]
+
+
+def test_supervisor_quiet_without_header_open_drain_or_with_series_resistor():
+    for net in (_reset_net(header=False), _reset_net("MAX803LEXR"), _reset_net(series=True)):
+        assert not [f for f in rules(net, "net.output_contention") if "programmer" in f.title]

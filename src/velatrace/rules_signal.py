@@ -270,6 +270,37 @@ _TRANSISTOR_PIN = re.compile(r"(?:E|EMITTER|C|COLLECTOR|S|SOURCE|D|DRAIN)\d*")
 _TRISTATE_PIN = re.compile(r"SDO\d*|MISO\d*|CIPO|SO|DO|DOUT|TDO|SPI\d*_?MISO")
 
 
+# Voltage supervisors with a push-pull reset output (the 809/810 families; 803/TPS3808 are open-drain).
+_PUSH_PULL_SUPERVISOR = re.compile(r"(?:SGM|MAX|APX|TPS|ADM|IMP|CAT|STM)8(?:09|10)|TPS3809")
+
+
+def _supervisor_vs_programmer(design: _Design) -> list[Finding]:
+    """A push-pull reset supervisor wired straight to an MCU reset line that a programming header also drives."""
+    findings = []
+    for sup in design.of_kind("ic"):
+        if sup.dnp or not _PUSH_PULL_SUPERVISOR.search(sup.value.upper()):
+            continue
+        for pin in sup.pins:
+            if not re.search(r"RESET|RST", _name(pin.name)) or not pin.net or _base_type(pin) == "power_in":
+                continue
+            others = [(comp, other) for comp, other in design.nodes.get(pin.net, ()) if comp is not sup]
+            header = next((comp for comp, _ in others if design.kind[comp.reference] == "connector" and not comp.dnp), None)
+            target = next((comp for comp, other in others if design.kind[comp.reference] in {"ic", "module"}
+                           and re.search(r"RESET|RST", _name(other.name))), None)
+            if header is None or target is None:
+                continue
+            findings.append(Finding(
+                "net.output_contention", Severity.INFO,
+                f"{sup.reference} push-pull reset output fights the programmer on {header.reference}",
+                (sup.reference, target.reference, header.reference), (pin.net,),
+                f"{sup.reference} ({sup.value}) {_pin_text(pin)} actively drives {pin.net}, which is also "
+                f"{target.reference}'s reset and a pin of header {header.reference}. A programmer pulling reset low "
+                f"shorts against the supervisor's high output.",
+                f"Use an open-drain supervisor (e.g. the 803 variant) with a pull-up, or put a resistor (about 1-4.7k) "
+                f"between {sup.reference} and the reset node."))
+    return findings
+
+
 def check_output_contention(snapshot: DesignSnapshot) -> list[Finding]:
     """Two or more push-pull output pins from different parts on one net."""
     design = _Design(snapshot)
@@ -300,7 +331,7 @@ def check_output_contention(snapshot: DesignSnapshot) -> list[Finding]:
                      "damage the chips or give wrong levels.",
             fix="Drive the net from one output only: separate the nets, put a series resistor or a switch/mux "
                 "between them, or use open-drain/tri-state outputs with a pull-up."))
-    return findings
+    return findings + _supervisor_vs_programmer(design)
 
 
 # --- bus.polarity_swapped ---------------------------------------------------------------------
