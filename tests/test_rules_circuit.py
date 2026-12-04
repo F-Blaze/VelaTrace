@@ -363,3 +363,26 @@ def test_led_behind_a_switch_is_quiet_for_safe_resistors_and_unclear_topologies(
         assert found("led.current_high", rgb(), sized("R22", "LR", "LD", "5.1"), sink) == []
     assert found("led.current_high", rgb(), sized("R22", "LR", "LD", "5.1"), low_side(),
                  sized("R23", "LD", "+3V3", "10k")) == []  # something else on the drain net
+
+
+def _serial(port_footprint="Connector_Dsub:DSUB-9_Female_Horizontal_P2.77x2.84mm", tx_name="RC6/TX/CK",
+            port_value="DB9_Serial"):
+    mcu = part("U6", "PIC18F458-I/P", "Package_DIP:DIP-40_W15.24mm", ("11", "+5V", "VDD", "power_in"),
+               ("12", "GND", "VSS", "power_in"), ("26", "RX", "RC7/RX/DT", "bidirectional"),
+               ("25", "TX", tx_name, "bidirectional"), *[(f"9{n}", "", "NC") for n in range(2)])
+    port = part("J2", port_value, port_footprint, ("2", "RX"), ("3", "TX"), ("5", "GND"))
+    return mcu, port
+
+
+def test_rs232_port_wired_straight_to_uart_pins_fires():
+    hits = [f for f in rules(design(*_serial()), "logic.level_mismatch") if "serial port" in f.title]
+    assert [(f.refs, f.severity) for f in hits] == [(("J2", "U6"), Severity.WARNING)]
+
+
+def test_rs232_port_quiet_without_both_uart_pins_or_on_other_connectors():
+    assert not [f for f in rules(design(*_serial(tx_name="RC6")), "logic.level_mismatch") if "serial port" in f.title]
+    header = _serial(port_footprint="Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical", port_value="UART")
+    assert not [f for f in rules(design(*header), "logic.level_mismatch") if "serial port" in f.title]
+    mcu, port = _serial()
+    xcvr = part("U2", "MAX232", "Package_SO:SOIC-16", ("13", "RX", "R1IN"), ("14", "TX", "T1OUT"))
+    assert not [f for f in rules(design(mcu, port, xcvr), "logic.level_mismatch") if "serial port" in f.title]

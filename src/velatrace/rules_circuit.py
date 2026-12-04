@@ -331,6 +331,42 @@ def _uart_5v_into_3v3(design: _Design) -> list[Finding]:
     return findings
 
 
+_DSUB9 = re.compile(r"(?i)DSUB-?9|\bDB-?9|\bDE-?9")
+_UART_PIN = re.compile(r"(?i)(?:^|[/_~{}])[RT]XD?\d?(?:$|[/_])")
+
+
+def _rs232_port_direct(design: _Design) -> list[Finding]:
+    """A 9-pin D-sub serial port whose RX/TX pins (2 and 3) are wired straight to a chip's UART pins: an RS-232 port
+    swings about ±12 V, so it needs a transceiver (MAX232 or similar) between it and logic-level pins."""
+    findings = []
+    for port in design.snapshot.components:
+        if port.dnp or not _DSUB9.search(f"{port.footprint} {port.value} {port.fields.get('lib_id', '')}"):
+            continue
+        pins = {pin.number: pin.net for pin in port.pins}
+        wired = []
+        for number in ("2", "3"):
+            nodes = design.nodes.get(pins.get(number) or "", [])
+            if len(nodes) != 2:
+                break
+            chip, pin = next(((comp, pin) for comp, pin in nodes if comp is not port), (None, None))
+            if chip is None or chip.dnp or design.kind[chip.reference] != "ic" or not _UART_PIN.search(_name(pin)):
+                break
+            wired.append((chip, pin, pins[number]))
+        if len(wired) != 2 or wired[0][0] is not wired[1][0]:
+            continue
+        chip = wired[0][0]
+        findings.append(Finding(
+            "logic.level_mismatch", Severity.WARNING,
+            f"{port.reference} serial port is wired straight to {chip.reference} with no RS-232 transceiver",
+            (port.reference, chip.reference), tuple(net for _, _, net in wired),
+            f"D-sub pins 2 and 3 of {port.reference} go directly to {chip.reference} "
+            f"{' and '.join(_name(pin) or pin.number for _, pin, _ in wired)}. An RS-232 port drives about ±12 V and "
+            "expects the same back, which logic-level UART pins neither survive nor produce.",
+            "Add an RS-232 transceiver (MAX232/MAX3232 or similar) between the connector and the chip, or use a "
+            "TTL-level connector if the cable is not RS-232."))
+    return findings
+
+
 def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
     findings = []
@@ -367,7 +403,7 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     reported = {finding.refs[:2] for finding in findings}
     findings += [finding for finding in _uart_5v_into_3v3(design) if finding.refs[:2] not in reported]
     return (_weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design)
-            + _pullup_above_supply(design) + findings)
+            + _pullup_above_supply(design) + _rs232_port_direct(design) + findings)
 
 
 # --- mcu.backup_pin_source --------------------------------------------------------------------
