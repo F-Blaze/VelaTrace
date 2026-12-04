@@ -182,7 +182,32 @@ def _pixel_data_from_3v3(design: _Design) -> list[Finding]:
                 "worse with long wires and warm LEDs.",
                 "Add a 5 V level shifter (74AHCT1G125, 74HCT245) on the data line, or power the first LED from about "
                 "4 V through a diode so 3.3 V counts as high."))
+        elif (pullup := _pixel_header_pulled_to_3v3(design, led, nets)):
+            res, rail, conn = pullup
+            findings.append(Finding(
+                "logic.level_mismatch", Severity.INFO,
+                f"{led.reference} ({led.value}) on {vdd} takes its data from {conn.reference}, pulled up to {rail}",
+                (led.reference, res.reference, conn.reference), (din, vdd),
+                f"{led.reference} runs from {vdd} ({volts:g} V), so its DIN needs about {Decimal('0.7') * volts:g} V "
+                f"for a logic high, but the data line comes in on {conn.reference} and is pulled up only to {rail} "
+                f"by {res.reference}: whatever drives it is a 3.3 V source, below that threshold.",
+                "Add a 5 V level shifter (74AHCT1G125) between the connector and the first LED, or power the first "
+                "LED from about 4 V through a diode."))
     return findings
+
+
+def _pixel_header_pulled_to_3v3(design: _Design, led: Component, nets: set[str]):
+    """The pixel's data net (and its series-resistor side) holds only a connector, a pull-up to a 3.3 V rail and
+    passives: the off-board driver is 3.3 V logic. Returns (pull-up, rail, connector) or None."""
+    parts = [comp for net in nets for comp, _ in design.nodes.get(net, ()) if comp is not led]
+    if any(design.kind[comp.reference] not in {"connector", "resistor", "capacitor"} for comp in parts):
+        return None
+    conn = next((comp for comp in parts if design.kind[comp.reference] == "connector"), None)
+    pull = [(comp, end) for comp in parts if design.kind[comp.reference] == "resistor"
+            for end in two_terminal_nets(comp) or () if end not in nets and end in design.supplies]
+    if conn is None or len(pull) != 1 or (rail_voltage(pull[0][1]) or Decimal(99)) > Decimal("3.6"):
+        return None
+    return pull[0][0], pull[0][1], conn
 
 
 # Plain 74HC/74AC (CMOS thresholds, VIH = 0.7 x VCC) and CD4000 parts; the HCT/ACT/AHCT/LVC families are left out.
@@ -427,6 +452,47 @@ def _led_pullup_into_mcu(design: _Design) -> list[Finding]:
     return findings
 
 
+_AVR = re.compile(r"AT(?:MEGA|TINY|90)\d", re.I)
+
+
+def _avr_i2c_pulled_to_3v3(design: _Design) -> list[Finding]:
+    """A 5 V AVR on an I2C bus whose pull-ups all go to a 3.3 V rail, with no MOSFET level shifter on the line: the
+    TWI input-high threshold is 0.7 x VCC (3.5 V at 5 V), above the 3.3 V the bus idles at."""
+    from .audit_rules import i2c_line
+    findings = []
+    for mcu in design.of_kind("ic", "module"):
+        supplies = [rail_voltage(pin.net) for pin in mcu.pins
+                    if _base_type(pin) == "power_in" and pin.net and pin.net not in design.grounds]
+        known = [v for v in supplies if v is not None]  # AVCC often sits on a filtered net with no voltage in its name
+        if mcu.dnp or not _AVR.search(mcu.value) or not known or any(v < Decimal("4.5") for v in known):
+            continue
+        rows = []
+        for pin in mcu.pins:
+            net = pin.net
+            if not net or not i2c_line(net) or net in design.supplies:
+                continue
+            others = [comp for comp, _ in design.nodes.get(net, ()) if comp is not mcu and not comp.dnp]
+            if any(design.kind[comp.reference] == "transistor" for comp in others):
+                continue
+            pulls = [(comp, end) for comp in others if design.kind[comp.reference] == "resistor"
+                     for end in two_terminal_nets(comp) or () if end != net and end in design.supplies]
+            if pulls and all((rail_voltage(end) or Decimal(99)) <= Decimal("3.6") for _, end in pulls):
+                rows.append((pin, pulls))
+        if rows:
+            rail = rows[0][1][0][1]
+            findings.append(Finding(
+                "logic.level_mismatch", Severity.INFO,
+                f"{mcu.reference} ({mcu.value}) runs from 5 V but its I2C bus is pulled up only to {rail}",
+                (mcu.reference, *dict.fromkeys(comp.reference for _, pulls in rows for comp, _ in pulls)),
+                tuple(pin.net for pin, _ in rows),
+                f"{mcu.reference} runs from {_volts(max(known))} and "
+                f"{', '.join(f'{_pin_text(pin)} ({pin.net})' for pin, _ in rows)} "
+                f"{'is' if len(rows) == 1 else 'are'} pulled up only to {rail}. The AVR TWI input-high threshold is "
+                "0.7 x VCC, 3.5 V at 5 V, so the 3.3 V idle level is not a guaranteed high.",
+                "Add a bidirectional I2C level shifter (BSS138 pair, PCA9306), or run the AVR from 3.3 V."))
+    return findings
+
+
 def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
     findings = []
@@ -463,7 +529,8 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     reported = {finding.refs[:2] for finding in findings}
     findings += [finding for finding in _uart_5v_into_3v3(design) if finding.refs[:2] not in reported]
     return (_weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design)
-            + _pullup_above_supply(design) + _rs232_port_direct(design) + _led_pullup_into_mcu(design) + findings)
+            + _pullup_above_supply(design) + _rs232_port_direct(design) + _led_pullup_into_mcu(design)
+            + _avr_i2c_pulled_to_3v3(design) + findings)
 
 
 # --- mcu.backup_pin_source --------------------------------------------------------------------

@@ -54,7 +54,7 @@ _REF_KIND = (("resistor", re.compile(r"R\d+[A-Za-z]?")),
              ("capacitor", re.compile(r"C\d+[A-Za-z]?")),
              ("inductor", re.compile(r"L\d+[A-Za-z]?")))
 _GROUND_RE = re.compile(r"(?i)(?:[ADP]?GND\w*|GND|VSS\w*|0V|EARTH|CHASSIS)")
-_POWER_RE = re.compile(r"(?i)(?:[+-]?\d+(?:\.\d+)?V\d*|V(?:CC|DD|BUS|BAT|IN|SYS|IO|CORE|MAIN|USB)"
+_POWER_RE = re.compile(r"(?i)(?:[+-]?\d+(?:\.\d+)?V\d*(?:DC)?|V(?:CC|DD|BUS|BAT|IN|SYS|IO|CORE|MAIN|USB)"
                        r"\w*|V\+)")
 # Signal-side parts that make a resistor a simple pull (anything else: divider, RC, LED, ...).
 _PULL_PEER_RE = re.compile(r"(?:U|IC|J|P|CN|CONN?|SW|S|BTN|TP|MOD|MCU|A)\d+[A-Za-z]?")
@@ -331,7 +331,7 @@ def rail_voltage(net: str) -> Decimal | None:
     name = base_net(net).upper().lstrip("+")
     if match := re.fullmatch(r"(\d+)V(\d+)", name):
         return Decimal(f"{match.group(1)}.{match.group(2)}")
-    if match := re.fullmatch(r"(\d+(?:\.\d+)?)V", name):
+    if match := re.fullmatch(r"(\d+(?:\.\d+)?)V(?:DC)?", name):  # 5V, 3.3VDC
         return Decimal(match.group(1))
     return Decimal(5) if name in {"VBUS", "VUSB"} else None
 

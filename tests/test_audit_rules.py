@@ -1298,6 +1298,48 @@ def test_5v_pixel_led_data_straight_from_a_3v3_gpio():
     assert pixel(DesignSnapshot((mcu, led("+3V3"), res), "t")) == []
 
 
+def test_5v_pixel_led_data_from_a_header_pulled_up_to_3v3():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_circuit import check_level_mismatch
+    led = Component("D11", "SK6812", "LED_SMD:LED_SK6812_PLCC4_5.0x5.0mm_P3.2mm",
+                    (Pin("1", "+5V", "VDD"), Pin("3", "GND", "VSS"), Pin("4", "/DIN", "DIN"), Pin("2", "/DOUT", "DOUT")))
+    conn = Component("J5", "Conn_01x10", "Connector_PinHeader_2.54mm:PinHeader_1x10_P2.54mm_Vertical",
+                     (Pin("9", "/DIN"), Pin("1", "+3V3"), Pin("2", "+5V"), Pin("10", "GND")))
+    reg = Component("U1", "AP2112K-3.3", "", (Pin("1", "+5V", "VIN", "power_in"), Pin("5", "+3V3", "VOUT", "power_out")))
+    pull = lambda rail: Component("R7", "10k", "", (Pin("1", rail), Pin("2", "/DIN")))
+    pixel = lambda *parts: [f for f in check_level_mismatch(DesignSnapshot((led, conn, reg, *parts), "t"))
+                            if "takes its data" in f.title]
+    assert [(f.refs, f.severity) for f in pixel(pull("+3V3"))] == [(("D11", "R7", "J5"), Severity.INFO)]
+    assert pixel(pull("+5V")) == []   # pulled to the LED rail: an open-drain driver reaches 5 V
+    buffer = Component("U4", "74AHCT1G125", "", (Pin("4", "/DIN", "Y", "output"), Pin("5", "+5V", "VCC", "power_in")))
+    assert pixel(pull("+3V3"), buffer) == []
+
+
+def test_5v_avr_on_an_i2c_bus_pulled_up_only_to_3v3():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_circuit import check_level_mismatch
+    avr = lambda vcc: Component("U6", "ATmega328PB-A", "", (
+        Pin("4", vcc, "VCC", "power_in"), Pin("18", "Net-(U6-AVCC)", "AVCC", "power_in"), Pin("5", "GND", "GND", "power_in"),
+        Pin("27", "IC_SDA", "PC4", "bidirectional"), Pin("28", "IC_SCL", "PC5", "bidirectional")))
+    expander = Component("U2", "MCP23017", "", (Pin("9", "3.3VDC", "VDD", "power_in"), Pin("13", "IC_SDA", "SDA"),
+                                                 Pin("12", "IC_SCL", "SCK")))
+    pulls = lambda rail: (Component("R16", "4k7", "", (Pin("1", rail), Pin("2", "IC_SCL"))),
+                          Component("R17", "4k7", "", (Pin("1", rail), Pin("2", "IC_SDA"))))
+    found = lambda *parts: [f for f in check_level_mismatch(DesignSnapshot(parts, "t")) if "I2C bus" in f.title]
+    assert [(f.refs, f.nets, f.severity) for f in found(avr("5VDC"), expander, *pulls("3.3VDC"))] == [
+        (("U6", "R17", "R16"), ("IC_SDA", "IC_SCL"), Severity.INFO)]
+    assert found(avr("+3V3"), expander, *pulls("+3V3")) == []
+    assert found(avr("+5V"), expander, *pulls("+5V")) == []
+    shifter = Component("Q1", "BSS138", "", (Pin("1", "3.3VDC", "G"), Pin("2", "IC_SDA", "S"), Pin("3", "SDA_5V", "D")))
+    assert [f.nets for f in found(avr("+5V"), expander, *pulls("+3V3"), shifter)] == [("IC_SCL",)]
+
+
+def test_vdc_suffixed_rails_have_a_voltage():
+    from velatrace.bom import is_power, rail_voltage
+    assert rail_voltage("3.3VDC") == Decimal("3.3") and rail_voltage("/12VDC") == 12 and is_power("5VDC")
+    assert rail_voltage("VDC") is None
+
+
 def test_5v_hc_logic_inputs_straight_from_a_3v3_gpio():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.rules_circuit import check_level_mismatch
