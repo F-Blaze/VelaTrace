@@ -531,3 +531,24 @@ def test_transistor_array_terminals_typed_output_are_not_contention():
     pair = part("U6", "LBC847BDW1T1G", "Package_TO_SOT_SMD:SOT-363", ("1", "/DTR", "E1", "output"),
                 ("2", "/EN", "C1", "output"))
     assert rules(design(bridge, pair), "net.output_contention") == []
+
+
+def _jst(order, value="Conn_01x04", footprint="Connector_JST:JST_SH_BM04B-SRSS-TB_1x04-1MP_P1.00mm_Vertical", **fields):
+    return part("J1", value, footprint, *[(str(n), net) for n, net in enumerate(order, 1)], fields=fields or None)
+
+
+def _qwiic(*parts):
+    return [f for f in rules(design(*parts), "bus.polarity_swapped") if "Qwiic" in f.title]
+
+
+def test_qwiic_connector_with_i2c_off_pins_3_and_4_fires():
+    named = _jst(("SCL", "SDA", "", "GND"), value="PRT-14417")
+    assert [(f.refs, f.severity) for f in _qwiic(named)] == [(("J1",), Severity.WARNING)]
+    mirrored = _jst(("SCL", "SDA", "+3V3", "GND"))
+    assert [f.refs for f in _qwiic(mirrored)] == [("J1",)]
+
+
+def test_qwiic_standard_or_other_jst_sh_orders_are_quiet():
+    assert _qwiic(_jst(("GND", "+3V3", "SDA", "SCL"), value="Qwiic")) == []
+    assert _qwiic(_jst(("SDA", "SCL", "GND", "+3V3"))) == []  # a bare JST SH part number is not a Qwiic claim
+    assert _qwiic(_jst(("TX4", "RX4", "+5V", "GND"))) == []

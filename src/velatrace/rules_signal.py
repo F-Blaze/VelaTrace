@@ -349,10 +349,43 @@ def _dsub_can_findings(design: _Design) -> list[Finding]:
     return findings
 
 
+# Qwiic / STEMMA QT (4-pin JST SH): pin 1 GND, 2 VCC, 3 SDA, 4 SCL. A bare JST SH part number is not a Qwiic claim
+# (Raspberry Pi boards use their own order), so there only the mirrored order (1 SCL, 2 SDA, 4 GND) is reported.
+_QWIIC = re.compile(r"(?i)qwiic|stemma|PRT-14417")
+_JST_SH4 = re.compile(r"(?i)[SB]M04B-SRSS")
+
+
+def _qwiic_findings(design: _Design) -> list[Finding]:
+    findings = []
+    for conn in design.of_kind("connector"):
+        text = " ".join([conn.value, conn.footprint, *(v for v in conn.fields.values() if isinstance(v, str))])
+        named = bool(_QWIIC.search(text))
+        if conn.dnp or not (named or _JST_SH4.search(text)):
+            continue
+        pads = {number: net for number, net in terminals(conn).items() if number.isdigit()}
+        if set(pads) != {"1", "2", "3", "4"}:
+            continue
+        sda = [n for n, net in pads.items() if re.search(r"(?i)SDA", net_label(net))]
+        scl = [n for n, net in pads.items() if re.search(r"(?i)SCL", net_label(net))]
+        if len(sda) != 1 or len(scl) != 1 or (sda[0], scl[0]) == ("3", "4"):
+            continue
+        if not named and ((sda[0], scl[0]) != ("2", "1") or pads["4"] not in design.grounds):
+            continue
+        findings.append(Finding(
+            "bus.polarity_swapped", Severity.WARNING,
+            f"{conn.reference} Qwiic/STEMMA QT connector has I2C on pins {sda[0]}/{scl[0]} instead of 3/4",
+            refs=(conn.reference,), nets=(pads[sda[0]], pads[scl[0]]),
+            evidence=f"{conn.reference}: " + ", ".join(f"pin {n} {net_label(pads[n])}" for n in "1234")
+                     + ". The Qwiic / STEMMA QT pinout is pin 1 GND, 2 VCC, 3 SDA, 4 SCL, so a standard cable "
+                       "lands the wrong signals on the module.",
+            fix="Rewire the connector to the standard pin order (or mark it as a non-Qwiic connector)."))
+    return findings
+
+
 def check_bus_polarity_swapped(snapshot: DesignSnapshot) -> list[Finding]:
     """A net named for one line of a CAN or RS-485 bus that lands on a transceiver pin named for the other."""
     design = _Design(snapshot)
-    findings = _dsub_can_findings(design)
+    findings = _dsub_can_findings(design) + _qwiic_findings(design)
     for ic in design.of_kind("ic"):
         if ic.dnp or _PROTECTION_VALUE.search(ic.value) or _NOT_A_TRANSCEIVER.search(ic.value):
             continue
