@@ -1177,7 +1177,38 @@ _MUST_TIE = (
     (re.compile(r"(?:MAX|SP|ST|ICL|TRS)3232|MAX3222|MAX3221|SP3222"), re.compile(r"T\d_?IN|DIN\d"),
      "is a CMOS RS-232 driver input with no internal pull-up",
      "Tie unused driver inputs to VCC or ground, as the datasheet asks."),
+    (re.compile(r"LM731\d\d|LM7310\d|TPS2594\d|TPS2595\d"), re.compile(r"PGTH"),
+     "is the power-good comparator input; TI asks not to leave it floating (a floating comparator input can draw "
+     "extra current)", "Tie PGTH to ground when PG is unused, or set the threshold with a divider."),
+    (re.compile(r"RTL815[23]"), re.compile(r"ENSWREG"),
+     "is a power-on latch that selects the internal switching regulator or LDO mode, with no documented default",
+     "Strap ENSWREG high or low as the datasheet's reference design does."),
 )
+
+
+def _stm32f1_boot1_open(design: _Design, ic: Component) -> list[Finding]:
+    """STM32F1: with BOOT0 high, PB2/BOOT1 picks system memory or SRAM; open, the choice is random. Only where BOOT0
+    can actually go high (not tied to ground, directly or through a resistor)."""
+    if not re.match(r"STM32F10\d|GD32F10\d", ic.value.upper()):
+        return []
+    names = {pin: re.sub(r"[~{}\s]", "", pin.name.upper()) for pin in ic.pins}
+    boot0 = next((pin for pin in ic.pins if names[pin] == "BOOT0"), None)
+    boot1 = next((pin for pin in ic.pins if re.fullmatch(r"PB2(?:/BOOT1)?|BOOT1", names[pin])), None)
+    if boot0 is None or boot1 is None or not boot0.net or boot0.net in design.grounds:
+        return []
+    if boot1.net and not (boot1.net.startswith("unconnected-(") or _open_net(design, ic, boot1)):
+        return []
+    others = [comp for comp, pin in design.nodes.get(boot0.net, ()) if comp is not ic]
+    if all(design.kind[comp.reference] == "resistor" and set(two_terminal_nets(comp) or ()) - {boot0.net}
+           <= design.grounds for comp in others):
+        return []  # BOOT0 held low: BOOT1 never matters
+    return [Finding(
+        "pin.input_floating", Severity.INFO, f"{ic.reference} BOOT1 (PB2) is open while BOOT0 can be set high",
+        (ic.reference,), tuple(net for net in (boot0.net, boot1.net) if net),
+        f"{ic.reference} ({ic.value}) {_pin_text(boot1)} is open and BOOT0 ({boot0.net}) reaches "
+        f"{', '.join(comp.reference for comp in others)}, so it can be driven high. With BOOT0 = 1 the STM32F1 boots "
+        "from system memory only if BOOT1 = 0; left open, it may boot from SRAM instead.",
+        "Pull PB2/BOOT1 down (10k to ground).")]
 
 
 def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Finding]:
@@ -1212,6 +1243,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
         opamp = bool(_OPAMP_PART.search(family))
         findings += _flagged_must_tie(design, ic, family)
+        findings += _stm32f1_boot1_open(design, ic)
         spare = [pin for pin in ic.pins if _unused_amp_input(pin, opamp) and _open_net(design, ic, pin)]
         if spare:
             findings.append(Finding(

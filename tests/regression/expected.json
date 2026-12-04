@@ -185,6 +185,15 @@
    ]
   },
   {
+   "rule": "pin.input_floating",
+   "refs": [
+    "U2"
+   ],
+   "nets": [
+    "unconnected-(U2-EEDI/SPISDI/ENSWREG-Pad25)"
+   ]
+  },
+  {
    "rule": "usb.esd_missing",
    "refs": [
     "J1",

@@ -1659,3 +1659,28 @@ def test_max232_with_internal_pull_ups_and_tied_pgm_are_quiet():
                ("12", "GND", "VSS", "power_in"), ("36", "PGM", "RB3/PGM", "bidirectional"))
     pull = part("R1", "10k", "Resistor_SMD:R_0603_1608Metric", ("1", "PGM"), ("2", "GND"))
     assert [f for f in rules(design(old, pic, pull), "pin.input_floating") if "left open" in f.title] == []
+
+
+def _f103(boot0_parts, pb2="unconnected-(U3-PB2-Pad28)"):
+    mcu = part("U3", "STM32F103RDTx", "Package_QFP:LQFP-64_10x10mm_P0.5mm", ("1", "+3V3", "VBAT", "power_in"),
+               ("31", "GND", "VSS", "power_in"), ("60", "BOOT0", "BOOT0", "input"), ("28", pb2, "PB2", "bidirectional"))
+    return design(mcu, *boot0_parts)
+
+
+def test_stm32f1_boot1_open_with_switchable_boot0_is_info():
+    switch = [res("R16", "BOOT0", "SWB", "10k"), part("SW1", "SW_Push", "Button:SW_PUSH_6mm", ("1", "SWB"), ("2", "+3V3"))]
+    hits = [f for f in rules(_f103(switch), "pin.input_floating") if "BOOT1" in f.title]
+    assert [(f.refs, f.severity) for f in hits] == [(("U3",), Severity.INFO)]
+
+
+def test_stm32f1_boot1_quiet_when_boot0_is_held_low_or_boot1_is_wired():
+    assert not [f for f in rules(_f103([res("R16", "BOOT0", "GND", "10k")]), "pin.input_floating") if "BOOT1" in f.title]
+    switch = [res("R16", "BOOT0", "SWB", "10k"), part("SW1", "SW_Push", "Button:SW_PUSH_6mm", ("1", "SWB"), ("2", "+3V3")),
+              res("R17", "PB2", "GND", "10k")]
+    assert not [f for f in rules(_f103(switch, pb2="PB2"), "pin.input_floating") if "BOOT1" in f.title]
+
+
+def test_efuse_pgth_left_open_is_info():
+    efuse = part("U3", "LM73100RPWR", "Package_SON:WQFN-16", ("1", "VIN", "IN", "power_in"), ("2", "GND", "GND", "power_in"),
+                 ("4", "unconnected-(U3-PGTH-Pad4)", "PGTH", "input+no_connect"))
+    assert [f.refs for f in rules(design(efuse), "pin.input_floating") if "left open" in f.title] == [("U3",)]
