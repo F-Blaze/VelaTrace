@@ -1186,6 +1186,41 @@ _MUST_TIE = (
 )
 
 
+_ESP32C3 = re.compile(r"ESP32-?C3(?!.*(?:DEVKIT|SUPER|XIAO|ZERO|LUATOS))|ESP8685")
+
+
+def _esp32c3_straps_open(design: _Design, ic: Component) -> list[Finding]:
+    """ESP32-C3 (chip or bare module): IO2 and IO8 must read high at reset for serial download, and nothing on the
+    chip or module pulls them up. Reported when a strap's net has no resistor to a supply and nothing that drives it
+    (only headers, test points, capacitors or series resistors to other nets)."""
+    if not _ESP32C3.search(f"{ic.value} {ic.fields.get('lib_id', '')}".upper()):
+        return []
+    open_pins = []
+    for pin in ic.pins:
+        name = re.sub(r"[~{}\s]", "", pin.name.upper())
+        if not re.fullmatch(r"(?:GPIO|IO)(?:2|8)(?:/\S*)?", name) or not pin.net or pin.net.startswith("unconnected-("):
+            continue
+        others = [comp for comp, _ in design.nodes.get(pin.net, ()) if comp is not ic]
+        pulled = any(design.kind[comp.reference] == "resistor"
+                     and set(two_terminal_nets(comp) or ()) - {pin.net} & (design.supplies | design.grounds)
+                     for comp in others)
+        passive = all(design.kind[comp.reference] in {"connector", "testpoint", "resistor", "capacitor"}
+                      for comp in others)
+        if not pulled and passive:
+            open_pins.append(pin)
+    if not open_pins:
+        return []
+    return [Finding(
+        "pin.input_floating", Severity.INFO,
+        f"{ic.reference} strapping pin{'s' if len(open_pins) > 1 else ''} "
+        f"{', '.join(re.sub(r'/.*', '', pin.name) for pin in open_pins)} not pulled up",
+        (ic.reference,), tuple(pin.net for pin in open_pins),
+        f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in open_pins)} reach only "
+        "headers, test points or series resistors. The ESP32-C3 samples IO2 and IO8 at reset, serial download needs "
+        "both high, and neither has a pull-up inside the chip or module.",
+        "Add a 10k pull-up to 3.3 V on each (Espressif's reference design does).")]
+
+
 def _stm32f1_boot1_open(design: _Design, ic: Component) -> list[Finding]:
     """STM32F1: with BOOT0 high, PB2/BOOT1 picks system memory or SRAM; open, the choice is random. Only where BOOT0
     can actually go high (not tied to ground, directly or through a resistor)."""
@@ -1231,7 +1266,8 @@ def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Findi
 def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
     """IC input pins (schematic pin type) left unconnected without a no-connect flag."""
     design = _Design(snapshot)
-    findings = []
+    findings = [found for chip in design.of_kind("ic", "module") if not chip.dnp
+                for found in _esp32c3_straps_open(design, chip)]
     for ic in design.of_kind("ic"):
         text = f"{ic.value} {ic.footprint}".upper()
         # TVS/ESD arrays and LED displays: unused channels/segments may stay open.

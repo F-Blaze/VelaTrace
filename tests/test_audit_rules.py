@@ -1684,3 +1684,25 @@ def test_efuse_pgth_left_open_is_info():
     efuse = part("U3", "LM73100RPWR", "Package_SON:WQFN-16", ("1", "VIN", "IN", "power_in"), ("2", "GND", "GND", "power_in"),
                  ("4", "unconnected-(U3-PGTH-Pad4)", "PGTH", "input+no_connect"))
     assert [f.refs for f in rules(design(efuse), "pin.input_floating") if "left open" in f.title] == [("U3",)]
+
+
+def _c3(io8_parts, io2_parts):
+    mod = part("U3", "ESP32-C3-WROOM-02-H4", "RF_Module:ESP32-C3-WROOM-02", ("1", "+3V3", "3V3", "power_in"),
+               ("9", "GND", "GND", "power_in"), ("7", "IO8", "IO8", "bidirectional"), ("16", "IO2", "IO2", "bidirectional"))
+    return design(mod, *io8_parts, *io2_parts)
+
+
+def test_esp32c3_straps_without_pull_ups_are_info():
+    header = part("J5", "Conn_01x02", "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical", ("1", "GND"), ("2", "IO8"))
+    series = res("R16", "IO2", "MISO", "50")
+    hits = [f for f in rules(_c3([header], [series]), "pin.input_floating") if "strapping" in f.title]
+    assert [(f.refs, f.severity) for f in hits] == [(("U3",), Severity.INFO)]
+    assert "IO8, IO2" in hits[0].title
+
+
+def test_esp32c3_straps_quiet_with_pull_ups_or_a_driver():
+    pulled = _c3([res("R5", "IO8", "+3V3", "10k")], [res("R9", "IO2", "+3V3", "10k")])
+    assert not [f for f in rules(pulled, "pin.input_floating") if "strapping" in f.title]
+    led_driver = part("U4", "SSD1306", "Package_SO:SOIC-8", ("1", "IO8", "SDA", "bidirectional"), ("2", "+3V3", "VDD", "power_in"))
+    driven = _c3([led_driver], [res("R9", "IO2", "+3V3", "10k")])
+    assert not [f for f in rules(driven, "pin.input_floating") if "strapping" in f.title]
