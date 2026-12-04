@@ -452,7 +452,7 @@ def test_unused_opamp_section_with_no_connect_inputs_is_reported():
     ("INA240A2", [nc_input("1", "NC")]),
     ("OP07", [nc_input("1", "VOS"), nc_input("8", "VOS")]),
     ("LMH6611", [nc_input("5", "~{DISABLE}")]),
-    ("MAX3232", [nc_input("10", "T2IN")]),
+    ("MAX232", [nc_input("10", "T2IN")]),                         # 5 V MAX232: T_IN has internal pull-ups
     ("74HC14", [nc_input("3")]),                                  # unnamed, but not an op-amp family
 ])
 def test_no_connect_inputs_that_may_float_stay_quiet(value, pins):
@@ -1641,3 +1641,21 @@ def test_dnp_connector_is_not_a_power_entry():
     load = ic("U1", ("3", "+12V", "VIN", "power_in"))
     assert rules(design(jack, load), "connector.power_unprotected")
     assert rules(design(dataclasses.replace(jack, dnp=True), load), "connector.power_unprotected") == []
+
+
+def test_flagged_open_pins_that_must_be_tied_by_part_family():
+    pic = part("U6", "PIC18F458-I/P", "Package_DIP:DIP-40_W15.24mm", ("11", "+5V", "VDD", "power_in"),
+               ("12", "GND", "VSS", "power_in"), ("38", "unconnected-(U6-RB5/PGM-Pad38)", "RB5/PGM", "bidirectional+no_connect"))
+    rs = part("U5", "MAX3232", "Package_SO:SOIC-16", ("16", "+3V3", "VCC", "power_in"), ("15", "GND", "GND", "power_in"),
+              ("10", "unconnected-(U5-T2IN-Pad10)", "T2IN", "input+no_connect"))
+    hits = {f.refs: f for f in rules(design(pic, rs), "pin.input_floating") if "left open" in f.title}
+    assert set(hits) == {("U6",), ("U5",)} and all(f.severity == Severity.INFO for f in hits.values())
+
+
+def test_max232_with_internal_pull_ups_and_tied_pgm_are_quiet():
+    old = part("U3", "MAX232", "Package_SO:SOIC-16", ("16", "+5V", "VCC", "power_in"), ("15", "GND", "GND", "power_in"),
+               ("10", "unconnected-(U3-T2IN-Pad10)", "T2IN", "input+no_connect"))
+    pic = part("U6", "PIC16F877A", "Package_DIP:DIP-40_W15.24mm", ("11", "+5V", "VDD", "power_in"),
+               ("12", "GND", "VSS", "power_in"), ("36", "PGM", "RB3/PGM", "bidirectional"))
+    pull = part("R1", "10k", "Resistor_SMD:R_0603_1608Metric", ("1", "PGM"), ("2", "GND"))
+    assert [f for f in rules(design(old, pic, pull), "pin.input_floating") if "left open" in f.title] == []

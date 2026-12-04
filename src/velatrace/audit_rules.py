@@ -1169,6 +1169,34 @@ def _unused_amp_input(pin: Pin, opamp: bool) -> bool:
     return bool(_AMP_INPUT_PIN.fullmatch(name)) or (opamp and not name)
 
 
+# Inputs that a no-connect flag does not make safe, by part family: (part, pin name, why, what to do).
+_MUST_TIE = (
+    (re.compile(r"PIC1[68][A-Z]*\d"), re.compile(r"(?:^|/)PGM(?:$|/)"),
+     "is the low-voltage-programming entry pin; with LVP enabled (the erased default) a floating PGM can put the "
+     "chip into programming mode", "Pull PGM down (about 10k to ground), or disable LVP in the configuration bits."),
+    (re.compile(r"(?:MAX|SP|ST|ICL|TRS)3232|MAX3222|MAX3221|SP3222"), re.compile(r"T\d_?IN|DIN\d"),
+     "is a CMOS RS-232 driver input with no internal pull-up",
+     "Tie unused driver inputs to VCC or ground, as the datasheet asks."),
+)
+
+
+def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Finding]:
+    findings = []
+    for part_re, pin_re, why, fix in _MUST_TIE:
+        if not part_re.search(family):
+            continue
+        open_pins = [pin for pin in ic.pins if pin_re.search(re.sub(r"[~{}\s]", "", pin.name.upper()))
+                     and (not pin.net or _open_net(design, ic, pin))]
+        if open_pins:
+            findings.append(Finding(
+                "pin.input_floating", Severity.INFO,
+                f"{ic.reference} {', '.join(pin.name for pin in open_pins)} left open",
+                (ic.reference,), tuple(pin.net for pin in open_pins if pin.net),
+                f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in open_pins)} is open; it {why}.",
+                fix))
+    return findings
+
+
 def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
     """IC input pins (schematic pin type) left unconnected without a no-connect flag."""
     design = _Design(snapshot)
@@ -1183,6 +1211,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         # An op-amp's unused section: a no-connect flag does not make its inputs safe to float (they pick up
         # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
         opamp = bool(_OPAMP_PART.search(family))
+        findings += _flagged_must_tie(design, ic, family)
         spare = [pin for pin in ic.pins if _unused_amp_input(pin, opamp) and _open_net(design, ic, pin)]
         if spare:
             findings.append(Finding(
