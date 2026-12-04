@@ -895,6 +895,28 @@ def check_usb_esd(snapshot: DesignSnapshot) -> list[Finding]:
     return findings
 
 
+# --- usb.shield_floating ----------------------------------------------------------------------
+
+_SHIELD_PIN = re.compile(r"SHIELD\d*|SH\d*|S\d|SHELL\d*|EH\d*|CASE")
+
+
+def check_usb_shield(snapshot: DesignSnapshot) -> list[Finding]:
+    """A USB connector whose shell/shield pins all go nowhere: ESD from the plug and cable noise have no path."""
+    design = _Design(snapshot)
+    findings = []
+    for conn in design.of_kind("connector"):
+        if conn.dnp or not _USB_TEXT.search(f"{conn.value} {conn.footprint}"):
+            continue
+        shell = [pin for pin in conn.pins if _SHIELD_PIN.fullmatch(_name(pin)) or _SHIELD_PIN.fullmatch(pin.number.upper())]
+        if shell and all(not pin.net or pin.net.startswith("unconnected-") or pin.no_connect for pin in shell):
+            findings.append(Finding(
+                "usb.shield_floating", Severity.INFO, f"{conn.reference} USB shell is not connected",
+                (conn.reference,), (), f"{conn.reference} shell/shield pins ({', '.join(pin.number for pin in shell)}) have "
+                "no net, so a static discharge to the plug shell or cable shield has no path to ground.",
+                "Tie the shell to GND, directly or through 1 MOhm in parallel with 4.7 nF (or a ferrite)."))
+    return findings
+
+
 # --- power.rail_split ---------------------------------------------------------------------------
 
 def _rail_key(net: str) -> str:

@@ -1478,3 +1478,12 @@ def test_esp32_boot_strap_capacitor_racing_en():
     assert slow("470nF") == [Severity.INFO]      # 4.7 ms: margin only
     assert slow("100nF") == []                   # 1 ms: settles well before EN
     assert slow("1nF") == []
+
+
+def test_usb_shell_left_unconnected():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_ratings import check_usb_shield
+    conn = lambda shell: Component("J1", "USB_C_Receptacle_USB2.0", "Connector_USB:USB_C_Receptacle_GCT_USB4085",
+                                   (Pin("A4", "VBUS", "VBUS"), Pin("A1", "GND", "GND"), Pin("S1", shell, "SHIELD")))
+    assert [f.refs for f in check_usb_shield(DesignSnapshot((conn("unconnected-(J1-SHIELD-PadS1)"),), "t"))] == [("J1",)]
+    assert check_usb_shield(DesignSnapshot((conn("GND"),), "t")) == []
