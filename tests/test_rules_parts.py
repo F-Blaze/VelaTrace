@@ -102,6 +102,25 @@ def test_mpn_of_the_other_kind_is_quiet():
     assert found(MISMATCH, c(value="2.2uF", MPN="RC0402FR-07100RL")) == []
 
 
+@pytest.mark.parametrize("comp", [
+    r(value="2.2k", Description="-55℃~+155℃ 100mW 1kΩ 75V Thick Film Resistor ±1% ±100ppm/℃ 0603 Chip Resistor"),
+    c(value="470nF", Description="Capacitor SMD 0603 100NF X7R 10% 50V"),
+    r(value="10", Description="100mW Thick Film Resistors 75V ±1% ±200ppm/℃ 100Ω 0603 Chip Resistor")])
+def test_distributor_description_with_another_value_fires(comp):
+    assert found(MISMATCH, comp) == [(MISMATCH, (comp.reference,))]
+
+
+@pytest.mark.parametrize("comp", [
+    r(value="1k", Description="-55℃~+155℃ 100mW 1kΩ 75V Thick Film Resistor ±1% 0603 Chip Resistor"),
+    c(value="100nF", Description="Capacitor SMD 0603 100NF X7R 10% 50V"),
+    c(value="0.1uF", Description="50V 100nF X7R ±10% 0603 Multilayer Ceramic Capacitors MLCC"),
+    r(value="1k", Description="Resistor network 4x 1kΩ or 10kΩ"),           # two values: unclear
+    c(value="1uF", Description="Capacitor for 100Ω resistor RC filter 10nF"),  # names both kinds
+    r(value="22", Description="Thick film resistor array, 0603")])            # no value at all
+def test_distributor_description_agreeing_or_unclear_is_quiet(comp):
+    assert found(MISMATCH, comp) == []
+
+
 def test_mismatch_quiet_for_dnp_unparsable_value_and_vague_description():
     assert found(MISMATCH, dnp(r(value="100k", MPN="RC0402FR-07100RL"))) == []
     assert found(MISMATCH, r(value="RC0402FR-07100RL", MPN="RC0402FR-07100RL")) == []
@@ -158,6 +177,28 @@ def test_sc70_variant_or_sot23_footprint_is_quiet(value, footprint):
     ("SMCJ24A", "Diode_SMD:D_SMC", False), ("SMBJ15A", "Diode_SMD:D_SMA-SMB_Universal_Handsoldering", False)])
 def test_tvs_on_wrong_do214_size(value, footprint, hit):
     assert bool(found(FP, part("D7", value, footprint, ("1", "K"), ("2", "A")))) is hit
+
+
+@pytest.mark.parametrize("ref,lib_id,value,footprint", [
+    ("Rprog1", "Device:R", "3.3K", "Diode_SMD:D_SOD-123"),
+    ("F1", "Device:Fuse_Small", "0.5A", "Diode_SMD:D_0805_2012Metric"),
+    ("C9", "Device:C_Small", "1u", "LED_SMD:LED_0603_1608Metric"),
+    ("L2", "Device:L", "10u", "Diode_THT:D_DO-41_SOD81_P10.16mm_Horizontal")])
+def test_passive_symbol_on_diode_footprint_fires(ref, lib_id, value, footprint):
+    hits = rules(design(passive(ref, value, footprint, lib_id=lib_id)), FP)
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, (ref,))]
+
+
+@pytest.mark.parametrize("lib_id,footprint", [
+    ("Device:D", "Diode_SMD:D_SOD-123"), ("Device:LED", "LED_SMD:LED_0603_1608Metric"),
+    ("Device:R", "Resistor_SMD:R_0603_1608Metric"), ("Device:Fuse", "Fuse:Fuse_0805_2012Metric"),
+    ("Device:D_Schottky", "Diode_SMD:D_SMA"), ("", "Diode_SMD:D_SOD-123")])
+def test_diode_footprint_on_diode_or_unknown_symbol_is_quiet(lib_id, footprint):
+    assert found(FP, passive("X1", "1k", footprint, lib_id=lib_id)) == []
+
+
+def test_dnp_passive_on_diode_footprint_is_quiet():
+    assert found(FP, dnp(passive("R1", "1k", "Diode_SMD:D_SOD-123", lib_id="Device:R"))) == []
 
 
 def test_both_directions_make_one_finding_per_kind():

@@ -82,7 +82,21 @@ def _described(comp: Component, kind: str) -> list[tuple[str, str, Decimal]]:
             parsed = bom.parse_value(match.group(2), kind)
             if parsed is not None:
                 found.append((name, text, parsed.value))
+                continue
+        # Distributor (LCSC-style) descriptions: '100mW 1kΩ 75V Thick Film Resistor ±1% 0603',
+        # 'Capacitor SMD 0603 100NF X7R 10% 50V'. Only the full kind word and one value with its unit count.
+        words = {word for word in ("resistor", "capacitor") if word in text.lower()}
+        values = set((_LISTED_OHMS if kind == "resistor" else _LISTED_FARADS).findall(text))
+        if words == {kind} and len(values) == 1:
+            number, prefix = values.pop()
+            parsed = bom.parse_value(number + prefix + ("" if kind == "resistor" else "F"), kind)
+            if parsed is not None:
+                found.append((name, text, parsed.value))
     return found
+
+
+_LISTED_OHMS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?([kKmM]?)(?:Ω|ohms?\b)", re.IGNORECASE)
+_LISTED_FARADS = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s?([pPnNuUµμ])F\b")
 
 
 def _same(a: Decimal, b: Decimal) -> bool:
@@ -339,7 +353,34 @@ def check_footprint_kind_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"{len(refs)} {kind}{'s' if len(refs) != 1 else ''} on {other} footprints: {', '.join(refs)}", refs, (),
             "; ".join(f"{comp.reference} ({comp.value}) uses {comp.footprint}" for comp in comps),
             f"Check whether the symbol or the footprint is wrong and assign a {kind} footprint."))
-    return findings + _package_size_mismatch(snapshot) + _antenna_variant(snapshot) + _discrete_package(snapshot)
+    return (findings + _diode_land(snapshot) + _package_size_mismatch(snapshot) + _antenna_variant(snapshot)
+            + _discrete_package(snapshot))
+
+
+# Symbols that are plainly a resistor, capacitor, inductor or fuse (KiCad Device library), by lib_id.
+_PASSIVE_SYMBOL = re.compile(r"Device:(?:(R)(?:_Small)?(?:_US)?|(C)(?:_Small)?|(C)P(?:_Small)?|(C)_Polarized\w*|"
+                             r"(L)(?:_Small)?|(F)use\w*|Poly(f)use\w*)")
+_PASSIVE_NAMES = {"R": "resistor", "C": "capacitor", "L": "inductor", "F": "fuse"}
+
+
+def _diode_land(snapshot: DesignSnapshot) -> list[Finding]:
+    """A resistor, capacitor, inductor or fuse symbol given a footprint from the Diode or LED library."""
+    hits: list[Component] = []
+    for comp in snapshot.components:
+        match = _PASSIVE_SYMBOL.fullmatch(comp.fields.get("lib_id", ""))
+        if match and not comp.dnp and re.match(r"(?i)(?:Diode|LED)_", comp.footprint):
+            hits.append(comp)
+    if not hits:
+        return []
+    refs = tuple(sorted((comp.reference for comp in hits), key=_ref_order))
+    kind = lambda comp: _PASSIVE_NAMES[next(g for g in _PASSIVE_SYMBOL.fullmatch(comp.fields["lib_id"]).groups()
+                                            if g).upper()]
+    return [Finding(
+        "part.footprint_kind_mismatch", Severity.INFO,
+        f"{', '.join(refs)}: {'passive parts' if len(refs) > 1 else kind(hits[0])} on a diode footprint", refs, (),
+        "; ".join(f"{comp.reference} ({comp.value}, a {kind(comp)} symbol) uses {comp.footprint}" for comp in hits)
+        + ". The footprint comes from the diode library, so the land pattern was most likely picked by mistake.",
+        "Assign a footprint for the part that will be fitted (or correct the symbol if a diode is intended).")]
 
 
 # Discretes sold only in SOT-23 under the plain name (the SC-70 versions add W: 2N7002W, BSS138W, BC847W).

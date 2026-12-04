@@ -869,7 +869,8 @@ def _usb_ground_open(design: _Design) -> list[Finding]:
         if grounds and live and all(pin.no_connect or not pin.net or pin.net.startswith("unconnected-(") for pin in grounds):
             findings.append(Finding(
                 "pin.power_unconnected", Severity.ERROR, f"{conn.reference} USB ground pins are not connected",
-                (conn.reference,), tuple(dict.fromkeys(pin.net for pin in live))[:4],
+                (conn.reference,), tuple(dict.fromkeys([pin.net for pin in grounds if pin.net]
+                                                       + [pin.net for pin in live][:4])),
                 f"{conn.reference} has {len(live)} wired pins ({', '.join(sorted({_name(p) for p in live})[:4])}) but all "
                 f"{len(grounds)} GND pins are open or flagged no-connect, so the cable's ground never reaches the board.",
                 "Connect every GND pin of the connector to the board ground."))
