@@ -125,6 +125,29 @@ def test_level_mismatch_quiet_for_open_drain_untyped_shifters_and_io_supplies():
     assert found("logic.level_mismatch", ftdi, esp()) == []
 
 
+def gate(value="SN74HCS08DR", vcc="+3V3"):
+    return part("U10", value, "Package_SO:SOIC-14", ("14", vcc, "VCC", "power_in"), ("7", "GND", "GND", "power_in"),
+                ("13", "/TACHO", "4B", "input"), ("11", "OUT", "4Y", "output"))
+
+
+def test_pullup_to_5v_into_a_3v3_chip_input():
+    parts = (gate(), sized("R35", "+5V", "/TACHO", "1k"),
+             part("CN3", "Conn", "Connector:Conn_01x03", ("1", "/TACHO"), ("2", "GND")))
+    hits = rules(design(*parts), "logic.level_mismatch")
+    assert [(f.severity, f.refs, f.nets) for f in hits] == [(Severity.INFO, ("R35", "U10"), ("/TACHO", "+5V"))]
+
+
+@pytest.mark.parametrize("parts", [
+    (gate(vcc="+5V"), sized("R35", "+5V", "/TACHO", "1k")),                                       # chip on 5 V
+    (gate("SN74LVC08A"), sized("R35", "+5V", "/TACHO", "1k")),                                   # 5 V tolerant
+    (gate(), sized("R35", "+5V", "/TACHO", "1k"), sized("R36", "/TACHO", "GND", "2k")),          # divider
+    (gate(), sized("R35", "+3V3", "/TACHO", "1k")),                                              # pulled to 3.3 V
+    (gate(), part("D1", "BAT54", "SOD-323", ("1", "/TACHO", "K"), ("2", "X", "A")), sized("R35", "+5V", "/TACHO", "1k")),
+])
+def test_pullup_into_3v3_input_quiet(parts):
+    assert [f for f in rules(design(*parts), "logic.level_mismatch") if "pulls" in f.title] == []
+
+
 # --- mosfet.gate_pulldown_missing -------------------------------------------------------------
 
 def mcu(net="GATE", kind="bidirectional", value="ESP32-WROOM-32"):

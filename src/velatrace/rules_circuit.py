@@ -188,6 +188,51 @@ def _pixel_data_from_3v3(design: _Design) -> list[Finding]:
 _CMOS_LOGIC = re.compile(r"(?:SN|MC|CD|NC|TC|M)?74(?:HC|AC|VHC)(?!T)\d{2,4}|(?:CD|HEF|MC1)40\d{2}[A-Z]?", re.I)
 
 
+_CHIP_SUPPLY = re.compile(r"V(?:CC|DD)\d*|VDDIO|V\+")
+# Inputs clamped to their own supply (LVC, LVT, VHC and STM32 FT pins accept 5 V at 3.3 V and are left out).
+_CLAMPED_INPUTS = re.compile(r"(?:SN|MC|CD|NC|TC|M)?74(?:HCS?|AC)(?!T)\d{2,4}", re.I)
+
+
+def _pullup_above_supply(design: _Design) -> list[Finding]:
+    """A resistor from a 5 V rail onto a net whose only other parts are inputs of chips supplied from 3.3 V (plus
+    connectors and capacitors): nothing divides or clamps the 5 V high, so it sits above the chip's VCC + 0.5 V."""
+    findings = []
+    for res in design.of_kind("resistor"):
+        ends = two_terminal_nets(res)
+        if res.dnp or not ends:
+            continue
+        for rail, signal in (ends, ends[::-1]):
+            volts = rail_voltage(rail)
+            if (volts is None or not Decimal("4.5") <= volts <= Decimal("5.5") or rail_voltage(signal) is not None
+                    or signal in design.grounds or signal in design.supplies):
+                continue
+            members = [(comp, pin) for comp, pin in design.nodes.get(signal, ()) if comp is not res]
+            if any(design.kind[comp.reference] not in {"ic", "connector", "capacitor"} for comp, _ in members):
+                continue   # a divider, clamp diode or transistor on the net
+            victims = []
+            for comp, pin in members:
+                if design.kind[comp.reference] != "ic" or _base_type(pin) != "input" or not (
+                        _CLAMPED_INPUTS.search(comp.value) or _NOT_5V_TOLERANT.search(comp.value.upper())):
+                    continue
+                supplies = {rail_voltage(other.net) for other in comp.pins
+                            if other.net and _CHIP_SUPPLY.fullmatch(_name(other))} - {None}
+                if supplies and max(supplies) <= Decimal("3.6"):
+                    victims.append((comp, pin, max(supplies)))
+            if not victims:
+                continue
+            chip, pin, vcc = victims[0]
+            findings.append(Finding(
+                "logic.level_mismatch", Severity.INFO,
+                f"{res.reference} pulls {signal} up to {rail}, an input of {chip.reference} supplied from {vcc:g} V",
+                (res.reference, *dict.fromkeys(comp.reference for comp, _, _ in victims)), (signal, rail),
+                f"{res.reference} ({res.value}) ties {signal} to {rail} ({volts:g} V), and {chip.reference} ({chip.value}) "
+                f"{pin.name} reads it with a {vcc:g} V supply. Nothing on the net divides or clamps the high level, so it "
+                f"sits above VCC + 0.5 V and the input's clamp diode carries current into the {vcc:g} V rail.",
+                f"Pull {signal} up to the {vcc:g} V rail instead, or add a divider or level shifter."))
+            break
+    return findings
+
+
 def _hc_from_3v3(design: _Design) -> list[Finding]:
     """A CMOS-threshold logic chip on a 4.5 V+ supply whose inputs a 3.3 V GPIO drives directly (or via a resistor)."""
     from .audit_rules import _GPIO_PIN
@@ -320,7 +365,8 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     # The UART-bridge check also covers lines with a series resistor; a pair the direct check reported is not repeated.
     reported = {finding.refs[:2] for finding in findings}
     findings += [finding for finding in _uart_5v_into_3v3(design) if finding.refs[:2] not in reported]
-    return _weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design) + findings
+    return (_weak_gate_drive(design) + _pixel_data_from_3v3(design) + _hc_from_3v3(design)
+            + _pullup_above_supply(design) + findings)
 
 
 # --- mcu.backup_pin_source --------------------------------------------------------------------

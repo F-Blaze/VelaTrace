@@ -456,4 +456,43 @@ def check_uart_tx_to_tx(snapshot: DesignSnapshot) -> list[Finding]:
                          + ("Two transmitters would fight over the line." if direction == "TX"
                             else "Nothing on the net transmits."),
                 fix="Cross the UART: connect each chip's TX to the other chip's RX."))
-    return findings
+    return findings + _uart_series_too_large(design)
+
+
+# Above this a series resistor fights the receiver's internal pull-up (ESP32/STM32/AVR: about 30-50 kOhm): a low from
+# the transmitter divides to well above V_IL.
+_UART_SERIES_MAX = 33000
+
+
+def _uart_series_too_large(design: _Design) -> list[Finding]:
+    """A resistor that is the only link between one IC's UART TX and another IC's UART RX, valued 33 kOhm or more."""
+    rows = []
+    for res in design.of_kind("resistor"):
+        ends, ohms = two_terminal_nets(res), parse_resistance(res.value)
+        if res.dnp or not ends or ends[0] == ends[1] or ohms is None or ohms < _UART_SERIES_MAX:
+            continue
+        for tx_net, rx_net in (ends, ends[::-1]):
+            tx = [(comp, pin) for comp, pin in design.nodes[tx_net] if comp is not res]
+            rx = [(comp, pin) for comp, pin in design.nodes[rx_net] if comp is not res]
+            if len(tx) != 1 or len(rx) != 1 or tx[0][0] is rx[0][0]:
+                continue
+            (sender, tx_pin), (receiver, rx_pin) = tx[0], rx[0]
+            if (all(design.kind[comp.reference] in {"ic", "module"} and not comp.dnp for comp in (sender, receiver))
+                    and _uart_dir(tx_pin) == "TX" and _uart_dir(rx_pin) == "RX"
+                    and not any(_NOT_UART_PART.search(comp.value.upper()) for comp in (sender, receiver))):
+                rows.append((res, sender, tx_pin, receiver, rx_pin))
+    if not rows:
+        return []
+    refs = tuple(dict.fromkeys(ref for res, sender, _, receiver, _ in rows
+                               for ref in (res.reference, sender.reference, receiver.reference)))
+    return [Finding(
+        "uart.tx_to_tx", Severity.WARNING,
+        f"UART series resistor{'s' if len(rows) > 1 else ''} "
+        f"{', '.join(res.reference for res, *_ in rows)} {'are' if len(rows) > 1 else 'is'} too large",
+        refs=refs, nets=tuple(dict.fromkeys(net for res, *_ in rows for net in two_terminal_nets(res))),
+        evidence="; ".join(f"{res.reference} ({res.value}) is the only link from {sender.reference} "
+                           f"{_pin_text(tx_pin)} to {receiver.reference} {_pin_text(rx_pin)}"
+                           for res, sender, tx_pin, receiver, rx_pin in rows)
+                 + ". A receiver input usually has a 30-50 kOhm pull-up, so through this resistor a low from the "
+                   "transmitter divides to well above the input's low threshold, and edges slow down.",
+        fix="Use a series resistor of 1 kOhm or less (22-470 Ohm is common), or a direct connection.")]

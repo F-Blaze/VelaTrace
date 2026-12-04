@@ -422,6 +422,28 @@ def test_two_receivers_on_one_transmitter_or_connector_are_quiet():
     assert uart_found(conn, uart_chip("U2", "N", "RXD"), uart_chip("U3", "N", "RX", "STM32")) == []
 
 
+def test_large_uart_series_resistors_fire_once_per_board():
+    bridge = part("U10", "CH340C", "Package_SO:SOIC-16", ("2", "A", "TXD"), ("3", "D", "RXD"), ("1", "GND", "GND"),
+                  *exp4_spare())
+    esp = part("U6", "ESP32-WROOM-32", "RF_Module:ESP32-WROOM-32", ("34", "B", "RXD0/IO3"), ("35", "C", "TXD0/IO1"),
+               ("1", "GND", "GND"), *exp4_spare())
+    hits = rules(design(bridge, esp, res("R5", "A", "B", "81K"), res("R6", "C", "D", "81K")), "uart.tx_to_tx")
+    assert [(f.severity, f.refs, f.nets) for f in hits] == [
+        (Severity.WARNING, ("R5", "U10", "U6", "R6"), ("A", "B", "C", "D"))]
+
+
+@pytest.mark.parametrize("ohms", ["4.7k", "22k", "0"])
+def test_ordinary_uart_series_resistor_is_quiet(ohms):
+    assert uart_found(uart_chip("U1", "A", "TXD"), res("R1", "A", "B", ohms), uart_chip("U2", "B", "RXD0", "ESP32")) == []
+
+
+def test_large_resistor_between_shared_or_non_uart_nets_is_quiet():
+    header = part("J2", "Conn", "Connector_PinHeader_2.54mm:PinHeader_1x02", ("1", "A", "TXD"), ("2", "GND", "GND"))
+    shared = (uart_chip("U1", "A", "TXD"), header, res("R1", "A", "B", "100k"), uart_chip("U2", "B", "RXD0", "ESP32"))
+    assert uart_found(*shared) == []
+    assert uart_found(uart_chip("U1", "A", "TXD"), res("R1", "A", "B", "100k"), uart_chip("U2", "B", "IO5", "ESP32")) == []
+
+
 def test_unfed_receivers_on_one_net_fire():
     assert uart_found(uart_chip("U1", "N", "RXD"), uart_chip("U2", "N", "RX", "STM32"),
                       res("R1", "N", "+3V3", "10k")) == [(("U1", "U2"), ("N",))]
