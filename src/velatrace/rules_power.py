@@ -317,6 +317,11 @@ def _exposed_pads(ic: Component) -> list[tuple[Pin, bool]]:
     return [(pin, True) for pin in ic.pins if pin.number == last and _PLAIN_GROUND.fullmatch(_name(pin))]
 
 
+# Parts whose datasheets ask for the exposed pad on ground: a no-connect flag there is a mistake, not a choice
+# (TP4056: the pad is the charger's heat path; MAX7456/AT7456E: "connect EP to GND").
+_EP_MUST_GROUND = re.compile(r"TP4056|MAX7456|AT7456")
+
+
 def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
     """Exposed pads the symbol calls a ground/thermal pad that are open or not on ground."""
     design = _power_design(snapshot, by_pins=False)
@@ -325,8 +330,11 @@ def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
         if ic.dnp:
             continue
         open_pads, wrong = [], []
+        flagged = []
         for pin, named_ground in _exposed_pads(ic):
             if pin.no_connect:
+                if _EP_MUST_GROUND.search(ic.value.upper()) and (not pin.net or _alone(design, pin, ic)):
+                    flagged.append(pin)
                 continue
             if not pin.net or _alone(design, pin, ic):
                 open_pads.append(pin)
@@ -346,6 +354,15 @@ def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
                     f"{ic.reference} {', '.join(_pin_text(pin) for pin in pins)} is the exposed/thermal pad and "
                     f"{why}" + (f" ({', '.join(sorted({pin.net for pin in pins}))})." if wrong is pins else "."),
                     fix))
+        if flagged:
+            findings.append(Finding(
+                "power.exposed_pad_floating", Severity.INFO,
+                f"{ic.reference} exposed pad {_names(flagged)} is flagged no-connect",
+                (ic.reference,), tuple(pin.net for pin in flagged if pin.net),
+                f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in flagged)} carries a no-connect "
+                f"flag, but the {ic.value} datasheet asks for the exposed pad to be soldered to ground: it is the "
+                "part's main heat path (and a ground connection).",
+                "Remove the no-connect flag and tie the pad to the ground plane with thermal vias."))
     return findings
 
 

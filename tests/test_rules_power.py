@@ -323,6 +323,13 @@ def test_ep_one_finding_covers_several_open_pads():
     assert len(hits) == 1 and "EP1" in hits[0].title and "EP2" in hits[0].title
 
 
+def test_ep_flagged_no_connect_on_a_part_that_needs_it_grounded():
+    pad = ("9", "unconnected-(U6-EPAD-Pad9)", "EPAD", "passive+no_connect")
+    hits = rules(design(qfn(pad, ref="U6", value="TP4056")), "power.exposed_pad_floating")
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("U6",))]
+    assert found("power.exposed_pad_floating", qfn(pad, ref="U6", value="MCP23017")) == []   # open allowed there
+
+
 @pytest.mark.parametrize("name", ["EP", "PAD", "GND_EP", "THERMAL", "EPAD"])
 def test_ep_quiet_when_on_ground(name):
     assert found("power.exposed_pad_floating", qfn(("33", "GND", name, "power_in"))) == []
