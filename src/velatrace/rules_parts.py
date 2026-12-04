@@ -387,24 +387,37 @@ _PASSIVE_SYMBOL = re.compile(r"Device:(?:(R)(?:_Small)?(?:_US)?|(C)(?:_Small)?|(
 _PASSIVE_NAMES = {"R": "resistor", "C": "capacitor", "L": "inductor", "F": "fuse"}
 
 
+_TRIMMER_LAND = re.compile(r"(?i)(?:^|:)[^:]*(?:Trimmer|Potentiometer)")
+
+
+def _passive_kind(comp: Component) -> str:
+    return _PASSIVE_NAMES[next(g for g in _PASSIVE_SYMBOL.fullmatch(comp.fields["lib_id"]).groups() if g).upper()]
+
+
 def _diode_land(snapshot: DesignSnapshot) -> list[Finding]:
-    """A resistor, capacitor, inductor or fuse symbol given a footprint from the Diode or LED library."""
-    hits: list[Component] = []
+    """A resistor, capacitor, inductor or fuse symbol given a footprint from the Diode or LED library, or a fixed
+    resistor or capacitor given a trimmer/potentiometer land."""
+    lands: dict[str, list[Component]] = {}
     for comp in snapshot.components:
-        match = _PASSIVE_SYMBOL.fullmatch(comp.fields.get("lib_id", ""))
-        if match and not comp.dnp and re.match(r"(?i)(?:Diode|LED)_", comp.footprint):
-            hits.append(comp)
-    if not hits:
-        return []
-    refs = tuple(sorted((comp.reference for comp in hits), key=_ref_order))
-    kind = lambda comp: _PASSIVE_NAMES[next(g for g in _PASSIVE_SYMBOL.fullmatch(comp.fields["lib_id"]).groups()
-                                            if g).upper()]
-    return [Finding(
-        "part.footprint_kind_mismatch", Severity.INFO,
-        f"{', '.join(refs)}: {'passive parts' if len(refs) > 1 else kind(hits[0])} on a diode footprint", refs, (),
-        "; ".join(f"{comp.reference} ({comp.value}, a {kind(comp)} symbol) uses {comp.footprint}" for comp in hits)
-        + ". The footprint comes from the diode library, so the land pattern was most likely picked by mistake.",
-        "Assign a footprint for the part that will be fitted (or correct the symbol if a diode is intended).")]
+        if comp.dnp or not _PASSIVE_SYMBOL.fullmatch(comp.fields.get("lib_id", "")):
+            continue
+        if re.match(r"(?i)(?:Diode|LED)_", comp.footprint):
+            lands.setdefault("diode", []).append(comp)
+        elif _TRIMMER_LAND.search(comp.footprint) and _passive_kind(comp) in {"resistor", "capacitor"}:
+            lands.setdefault("trimmer", []).append(comp)
+    findings = []
+    for land, hits in lands.items():
+        refs = tuple(sorted((comp.reference for comp in hits), key=_ref_order))
+        shown = ", ".join(refs[:6]) + (", …" if len(refs) > 6 else "")
+        library = "the diode library" if land == "diode" else "an adjustable (trimmer/potentiometer) part"
+        findings.append(Finding(
+            "part.footprint_kind_mismatch", Severity.INFO,
+            f"{shown}: {'passive parts' if len(refs) > 1 else _passive_kind(hits[0])} on a {land} footprint", refs, (),
+            "; ".join(f"{comp.reference} ({comp.value}, a {_passive_kind(comp)} symbol) uses {comp.footprint}"
+                      for comp in hits[:6])
+            + f". The footprint comes from {library}, so the land pattern was most likely picked by mistake.",
+            "Assign a footprint for the part that will be fitted (or correct the symbol if that part is intended)."))
+    return findings
 
 
 # Discretes sold only in SOT-23 under the plain name (the SC-70 versions add W: 2N7002W, BSS138W, BC847W).

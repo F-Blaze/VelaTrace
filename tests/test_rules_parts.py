@@ -197,6 +197,21 @@ def test_diode_footprint_on_diode_or_unknown_symbol_is_quiet(lib_id, footprint):
     assert found(FP, passive("X1", "1k", footprint, lib_id=lib_id)) == []
 
 
+def test_fixed_passive_on_trimmer_footprint_fires_once_per_board():
+    parts = [passive(f"C{n}", "10n", "Capacitor_SMD:C_Trimmer_Murata_TZC3", lib_id="Device:C") for n in (1, 2)]
+    parts.append(passive("R1", "10k", "Potentiometer_SMD:Potentiometer_Bourns_3314J_Vertical", lib_id="Device:R"))
+    hits = rules(design(*parts), FP)
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("C1", "C2", "R1"))]
+    assert "trimmer footprint" in hits[0].title
+
+
+@pytest.mark.parametrize("lib_id,footprint", [
+    ("Device:C_Trim", "Capacitor_SMD:C_Trimmer_Murata_TZC3"), ("Device:R_Potentiometer", "Potentiometer_THT:Bourns_3386P"),
+    ("Device:L", "Potentiometer_THT:Bourns_3386P"), ("Device:C", "Capacitor_SMD:C_0603_1608Metric")])
+def test_adjustable_symbol_or_other_footprint_is_quiet_for_trimmer_land(lib_id, footprint):
+    assert [f for f in rules(design(passive("X1", "10n", footprint, lib_id=lib_id)), FP) if "trimmer" in f.title] == []
+
+
 def test_dnp_passive_on_diode_footprint_is_quiet():
     assert found(FP, dnp(passive("R1", "1k", "Diode_SMD:D_SOD-123", lib_id="Device:R"))) == []
 

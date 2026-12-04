@@ -1,4 +1,5 @@
 """Deterministic audit rules: one positive and one negative case per rule, no AI."""
+import dataclasses
 from decimal import Decimal
 from pathlib import Path
 
@@ -335,6 +336,35 @@ def test_single_pin_named_net():
     assert rules(auto, "net") == []
     header = design(part("J1", "Conn", "Connector_PinHeader_2.54mm:PinHeader_1x01", ("1", "SPARE")))
     assert [f.severity for f in rules(header, "net")] == [Severity.INFO]
+
+
+def test_passive_with_one_end_on_no_net_is_reported():
+    amp = ic("U1", ("3", "Net-(U1B-+)", "+"), ("5", "/VREF", "REF"))
+    parts = [amp, cap(), res("R5", "Net-(U1B-+)", "unconnected-(R5-Pad1)", "47k"),
+             res("R9", "/VREF", "unconnected-(R9-Pad2)", "100k"), res("R10", "/VREF", "GND")]
+    found = [f for f in rules(design(*parts), "net") if "connects nowhere" in f.title]
+    assert [(f.severity, f.refs, f.nets) for f in found] == [   # net.single_pin is a beta rule: shown as Info
+        (Severity.INFO, ("R5", "R9"), ("unconnected-(R5-Pad1)", "unconnected-(R9-Pad2)"))]
+
+
+def test_open_ended_passive_quiet_when_off_board_dnp_or_fully_open():
+    amp = ic("U1", ("3", "Net-(U1B-+)", "+"))
+    sim = part("R1", "50k", "Resistor_SMD:R_0805", ("1", "unconnected-(R1-Pad1)"), ("2", "Net-(U1B-+)"),
+               fields={"exclude_from_board": "yes"})
+    dnp = dataclasses.replace(res("R2", "Net-(U1B-+)", "unconnected-(R2-Pad1)"), dnp=True)
+    loose = res("R3", "unconnected-(R3-Pad1)", "unconnected-(R3-Pad2)")
+    named = res("R4", "Net-(U1B-+)", "SPARE")   # a labelled end is net.single_pin's ordinary case
+    found = rules(design(amp, cap(), sim, dnp, loose, named), "net")
+    assert [f for f in found if "connects nowhere" in f.title] == []
+
+
+def test_netlist_reader_marks_parts_excluded_from_the_board(tmp_path):
+    xml = tmp_path / "n.xml"
+    xml.write_text('<export><components><comp ref="R1"><value>50k</value><footprint>R_0805</footprint>'
+                   '<property name="exclude_from_board"/></comp><comp ref="R2"><value>1k</value></comp></components>'
+                   '<nets><net code="1" name="A"><node ref="R1" pin="1"/><node ref="R2" pin="1"/></net></nets></export>')
+    snap = read_xml_netlist(xml)
+    assert [("exclude_from_board" in c.fields) for c in snap.components] == [True, False]
 
 
 def test_header_labels_naming_standard_pin_functions_are_documentation():

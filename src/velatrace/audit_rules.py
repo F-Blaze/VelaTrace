@@ -1072,7 +1072,33 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
             f"{net} has a single connection ({comp.reference} {_pin_text(pin)}).",
             "Check the label spelling (labels join only on identical names) or connect it; "
             "remove the label if the pin is meant to be unused."))
-    return _group_escape_labels(findings)
+    return _group_escape_labels(findings) + _open_ended_passives(design)
+
+
+def _open_ended_passives(design: _Design) -> list[Finding]:
+    """A fitted resistor, capacitor or inductor with one end wired and the other on no net at all (KiCad's
+    unconnected-(...) or an unnamed one-pin net): the wire to that end is missing, so the part does nothing."""
+    hits = []
+    for comp in design.snapshot.components:
+        if (comp.dnp or "exclude_from_board" in comp.fields or len(comp.pins) != 2
+                or design.kind[comp.reference] not in {"resistor", "capacitor", "inductor", "ferrite"}):
+            continue
+        open_ends = [pin for pin in comp.pins if pin.net and not net_label(pin.net) and not pin.no_connect
+                     and len(design.nodes.get(pin.net, ())) == 1]
+        wired = [pin for pin in comp.pins if pin not in open_ends and len(design.nodes.get(pin.net, ())) > 1]
+        if len(open_ends) == 1 and len(wired) == 1:
+            hits.append((comp, open_ends[0], wired[0]))
+    if not hits:
+        return []
+    refs = tuple(comp.reference for comp, _, _ in hits)
+    return [Finding(
+        "net.single_pin", Severity.WARNING,
+        f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: one end of the part connects nowhere", refs,
+        tuple(open_end.net for _, open_end, _ in hits),
+        "; ".join(f"{comp.reference} ({comp.value}) {_pin_text(wired)} is on {wired.net}, but {_pin_text(open_end)} "
+                  "has no connection" for comp, open_end, wired in hits[:6])
+        + ". A two-terminal part with one end open carries no current, so it does nothing in the circuit.",
+        "Draw the missing wire to the open end, or remove the part if it is not needed.")]
 
 
 # More dangling labels than this on one part reads as a pin-out ("escape label") sheet, not typos.
