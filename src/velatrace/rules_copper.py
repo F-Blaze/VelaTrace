@@ -44,6 +44,32 @@ def _exposed_pads(copper):
             yield ref, big, inside, pads
 
 
+def _inside(point, polygon) -> bool:
+    x, y = point
+    hit = False
+    for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            hit = not hit
+    return hit
+
+
+def _copper_reaches(copper, pad) -> bool:
+    """A same-net via or through-hole pad inside the pad, a track ending on it, or zone fill covering it or with a
+    vertex at its edge (thermal spokes). The pad's rotation is not known, so its larger side is used both ways."""
+    (cx, cy), half = pad.position, max(pad.size) / 2 + 0.1
+    near = lambda point: abs(point[0] - cx) <= half and abs(point[1] - cy) <= half   # noqa: E731
+    if any(via.net == pad.net and near(via.position) for via in copper.vias):
+        return True
+    if any(other.net == pad.net and other.kind == "thru_hole" and near(other.position) for other in copper.pads
+           if other.ref == pad.ref and other is not pad):
+        return True
+    if any(seg.net == pad.net and seg.layer in pad.layers and (near(seg.start) or near(seg.end)) for seg in copper.segments):
+        return True
+    return any(zone.net == pad.net and zone.layer in pad.layers
+               and (_inside(pad.position, list(zone.points)) or any(near(point) for point in zone.points))
+               for zone in copper.zones)
+
+
 def check_exposed_pad_open(snapshot: DesignSnapshot) -> list[Finding]:
     """The largest SMD pad sits in the middle of the other pads (an exposed pad) and has no net,
     or the small through-hole pads inside it (thermal vias) have none while the pad does."""
@@ -63,6 +89,15 @@ def check_exposed_pad_open(snapshot: DesignSnapshot) -> list[Finding]:
                 f"the board{f' ({big.net})' if big.net else ''}, so it is not soldered to ground or the plane.",
                 "Give the exposed pad its net (usually ground) in the schematic and footprint, update the PCB, and "
                 "add thermal vias to the plane, unless the datasheet says to leave it open."))
+            continue
+        if (not _open(big.net) and big.net not in copper.unfilled_nets
+                and not any(_copper_reaches(copper, pad) for pad in pads if pad.number == big.number and big.number)):
+            findings.append(Finding(
+                "pcb.exposed_pad_open", Severity.WARNING, f"{ref} exposed pad has no copper connection",
+                (ref,), (big.net,), f"{ref} {name} is on {big.net}, but no track ends on it, no {big.net} via sits in it "
+                f"and no {big.net} zone fill reaches it, so on the board it is soldered to nothing.",
+                f"Connect the pad to {big.net}: thermal vias to the plane, a track, or a zone with thermal spokes "
+                "that reach it, then refill the zones."))
             continue
         vias = [p for p in inside if p.kind == "thru_hole" and _open(p.net) and max(p.size) <= 1.0]
         if len(vias) >= 2 and not _open(big.net):

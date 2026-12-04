@@ -27,7 +27,13 @@ def test_exposed_pad_without_net_is_reported_and_grounded_one_is_not():
     found = check_exposed_pad_open(board(qfn("")))
     assert [f.rule for f in found] == ["pcb.exposed_pad_open"] and found[0].refs == ("U1",)
     assert check_exposed_pad_open(board(qfn("unconnected-(U1-EP-Pad9)")))
-    assert not check_exposed_pad_open(board(qfn("GND")))
+    gnd_track = [Segment("GND", "F.Cu", (0.0, 0.0), (3.0, 3.0), 0.3, 4.2)]
+    assert not check_exposed_pad_open(board(qfn("GND"), segments=gnd_track))
+    # On its net but nothing on the board reaches it.
+    (lone,) = check_exposed_pad_open(board(qfn("GND")))
+    assert "no copper connection" in lone.title and lone.nets == ("GND",)
+    elsewhere = [Segment("GND", "F.Cu", (5.0, 5.0), (8.0, 5.0), 0.3, 3.0)]
+    assert check_exposed_pad_open(board(qfn("GND"), segments=elsewhere))
 
 
 def test_flash_and_sensirion_parts_may_leave_the_pad_open():
@@ -37,7 +43,8 @@ def test_flash_and_sensirion_parts_may_leave_the_pad_open():
 
 def test_thermal_vias_without_net_inside_a_grounded_pad():
     vias = [pad("U1", "", "", x, y, 0.5, 0.5, "thru_hole", TWO) for x, y in ((-0.5, -0.5), (0.5, 0.5))]
-    found = check_exposed_pad_open(board(qfn("GND", extra=vias)))
+    track = [Segment("GND", "F.Cu", (0.0, 0.0), (3.0, 3.0), 0.3, 4.2)]
+    found = check_exposed_pad_open(board(qfn("GND", extra=vias), segments=track))
     assert len(found) == 1 and "thermal vias" in found[0].title
     joined = [pad("U1", "9", "GND", x, y, 0.5, 0.5, "thru_hole", TWO) for x, y in ((-0.5, -0.5), (0.5, 0.5))]
     assert not check_exposed_pad_open(board(qfn("GND", extra=joined)))
