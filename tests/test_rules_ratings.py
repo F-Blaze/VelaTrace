@@ -41,6 +41,25 @@ def test_cap_rating_quiet_between_two_rails_dnp_or_conflicting_voltages():
     assert found("cap.voltage_rating", mixed) == []
 
 
+def tantalum(rail, mpn, field="MPN"):
+    return part("C1", "100uF", "Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B", ("1", rail), ("2", "GND"),
+                fields={field: mpn})
+
+
+@pytest.mark.parametrize("rail,mpn", [("+5V", "TAJB107K006RNJ"), ("+12V", "T491D107K016AT"), ("+3V3", "TAJA106K004R")])
+def test_tantalum_run_close_to_its_rating_is_info(rail, mpn):
+    hits = rules(design(tantalum(rail, mpn)), "cap.voltage_rating")
+    assert [(f.severity, f.refs, f.nets) for f in hits] == [(Severity.INFO, ("C1",), (rail,))]
+    assert "tantalum" in hits[0].title
+
+
+@pytest.mark.parametrize("rail,mpn", [("+3V3", "TAJB107K006RNJ"), ("+5V", "TAJB107K010RNJ"), ("+12V", "TAJD107K020"),
+                                      ("+5V", "T520B107M006ATE040"), ("VBAT", "TAJB107K006RNJ"),
+                                      ("+5V", "GRM188R61A106KE69")])
+def test_tantalum_derated_polymer_or_unknown_rail_is_quiet(rail, mpn):
+    assert found("cap.voltage_rating", tantalum(rail, mpn)) == []
+
+
 # --- resistor.power_rating --------------------------------------------------------------------
 
 def led(ref="D1", a="LA", k="GND", value="LED"):

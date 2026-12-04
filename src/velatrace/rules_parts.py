@@ -103,6 +103,29 @@ def _same(a: Decimal, b: Decimal) -> bool:
     return a == b if b == 0 else abs(a - b) <= abs(b) * Decimal("0.01")
 
 
+def _voltage_code_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
+    """A capacitor whose part number's voltage code is below the voltage its value states: one finding for the board,
+    since it is one habit of copying a part number without its voltage code."""
+    from .rules_ratings import _mpn_volts, _rated_volts, _volts
+    rows = []
+    for comp in snapshot.components:
+        if comp.dnp or ar.part_kind(comp) != "capacitor":
+            continue
+        rated, coded = _rated_volts(comp), _mpn_volts(comp)
+        if rated is not None and coded and coded[0] < rated:
+            rows.append((comp, rated, coded))
+    if not rows:
+        return []
+    refs = tuple(comp.reference for comp, _, _ in rows)
+    return [Finding(
+        "part.mpn_value_mismatch", Severity.WARNING,
+        f"{', '.join(refs[:6])}: the part number is rated lower than the value states", refs, (),
+        "; ".join(f"{comp.reference} ({comp.value}) {code} is a {_volts(coded)} part, the value says {_volts(rated)}"
+                  for comp, rated, (coded, code) in rows[:5]) + ". The bought part is rated lower than the "
+        "schematic claims.",
+        "Order the part numbers for the stated voltage, or correct the values if the lower rating is enough.")]
+
+
 def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     """One finding per (value shown, value ordered, field): a batch of parts with one wrong part number
     is one mistake."""
@@ -150,7 +173,8 @@ def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             f"Value '{value}' and field '{name}' = '{text}' share no part-number digits, so the schematic shows one part "
             "and the BOM orders another.",
             f"Make the Value and {name} name the same part (or note the substitute on purpose)."))
-    findings += _type_mismatch(snapshot) + _coded_mismatch(snapshot) + _case_too_small(snapshot)
+    findings += (_type_mismatch(snapshot) + _coded_mismatch(snapshot) + _case_too_small(snapshot)
+                 + _voltage_code_mismatch(snapshot))
     for comp, name, text in package:
         chip = ar.part_kind(comp) in {"resistor", "capacitor"}
         thing = "a surface-mount chip part" if chip else "a surface-mount (DPAK/D2PAK) regulator"
@@ -469,6 +493,12 @@ _MPN_PACKAGE = (
     (re.compile(r"(0201|0402|0603|0805|1206)W[A-Z0-9][BDFJ]"), None),                                  # Uniroyal
     (re.compile(r"RK73[HB](1E|1J|2A|2B|2E)"), {"1E": "0402", "1J": "0603", "2A": "0805", "2B": "1206", "2E": "1210"}),  # KOA
     (re.compile(r"C(1005|1608|2012|3216|3225|4532)[A-Z0-9]{2}"), _METRIC),                             # TDK
+    # Ferrite beads, chip inductors and PTC fuses (series code = case size).
+    (re.compile(r"BLM(15|18|21|31)[A-Z]"), {"15": "0402", "18": "0603", "21": "0805", "31": "1206"}),  # Murata beads
+    (re.compile(r"LQ[GMWH](15|18|21|31|32|43)[A-Z]"),                                                  # Murata inductors
+     {"15": "0402", "18": "0603", "21": "0805", "31": "1206", "32": "1210", "43": "1812"}),
+    (re.compile(r"DFE(2016|2520|3225)\d\d"), {"2016": "0806", "2520": "1008", "3225": "1210"}),       # Murata DFE
+    (re.compile(r"MF-([FPNUM])SMF\d"), {"F": "0603", "P": "0805", "N": "1206", "U": "1210", "M": "1812"}),  # Bourns PTC
 )
 
 
@@ -480,15 +510,23 @@ def _mpn_package(text: str) -> str | None:
     return None
 
 
+_SIZED_KINDS = {"resistor", "capacitor", "inductor", "ferrite", "fuse"}
+
+
 def _package_size_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
-    """A resistor/capacitor whose part number is one case size (CL10 = 0603) on a footprint of another (0402)."""
+    """A chip passive whose part number is one case size (CL10 = 0603, BLM18 = 0603, MF-MSMF = 1812) on a footprint
+    of another (0402)."""
     groups: dict[tuple[str, str, str, str], list[str]] = {}
     for comp in snapshot.components:
         footprint = bom.package_of(comp.footprint)
-        if comp.dnp or ar.part_kind(comp) not in {"resistor", "capacitor"} or not footprint:
+        if comp.dnp or ar.part_kind(comp) not in _SIZED_KINDS or not footprint:
             continue
-        for name, text in comp.fields.items():
-            if isinstance(text, str) and name not in {"Footprint", "Datasheet", "lib_id"} and (size := _mpn_package(text)):
+        named = [(name, text) for name, text in comp.fields.items() if name not in {"Footprint", "Datasheet", "lib_id"}]
+        named.append(("Value", comp.value))
+        # A symbol named after the part (JLC-style libraries: lib_id 'MyLib:CL21A226MAYNNNE') counts when no field does.
+        named.append(("symbol name", comp.fields.get("lib_id", "").rpartition(":")[2]))
+        for name, text in named:
+            if isinstance(text, str) and (size := _mpn_package(text)):
                 if size != footprint:
                     groups.setdefault((text.strip(), name, size, footprint), []).append(comp.reference)
                 break
@@ -499,7 +537,8 @@ def _package_size_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             "part.footprint_kind_mismatch", Severity.WARNING,
             f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: part number {text} is {size} but the footprint is "
             f"{footprint}", tuple(refs), (),
-            f"{len(refs)} part{'s' if len(refs) > 1 else ''} on a {footprint} footprint carry {name} '{text}', whose "
+            f"{len(refs)} part{'s' if len(refs) > 1 else ''} on a {footprint} footprint carr{'y' if len(refs) > 1 else 'ies'} "
+            f"{name} '{text}', whose "
             f"code means a {size} case, so the ordered part will not fit the pads.",
             f"Order the {footprint} version of the part, or change the footprint to {size}."))
     return findings
@@ -641,7 +680,27 @@ def check_nonstandard_value(snapshot: DesignSnapshot) -> list[Finding]:
             f"{text} is not a standard E24/E96/E192 resistor value ({', '.join(refs)})", refs, (),
             f"{', '.join(refs)} use {text}; the nearest E96 value is {near}.",
             f"Use {near} (or another stocked value) unless {text} was chosen deliberately."))
-    return findings
+    return findings + _field_text_as_value(snapshot)
+
+
+# Value fields holding other text: KiCad's SPICE model string, or a part-number label ("Part # ...", "P/N ...").
+_NOT_A_VALUE = re.compile(r'(?i)\bmodel\s*=\s*"|\btype\s*=\s*"|^\s*(?:part\s*#|p/n\b|mpn\s*[:=])')
+
+
+def _field_text_as_value(snapshot: DesignSnapshot) -> list[Finding]:
+    groups: dict[str, list[str]] = {}
+    for comp in snapshot.components:
+        if not comp.dnp and _NOT_A_VALUE.search(comp.value):
+            groups.setdefault(comp.value.strip(), []).append(comp.reference)
+    if not groups:
+        return []
+    refs = tuple(sorted((ref for refs in groups.values() for ref in refs), key=_ref_order))
+    return [Finding(
+        "value.nonstandard", Severity.INFO,
+        f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: the Value holds other text instead of a part value",
+        refs, (), "; ".join(f"{', '.join(sorted(r, key=_ref_order))} = '{value}'" for value, r in groups.items())
+        + ". A SPICE model string or a part-number label in the Value field ends up in the BOM as the part's value.",
+        "Put the part value (or plain part number) in Value and move the rest to its own field.")]
 
 
 # --- part.pinout_mismatch ---------------------------------------------------------------------

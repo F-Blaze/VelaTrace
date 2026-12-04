@@ -70,14 +70,12 @@ def _mpn_volts(comp: Component) -> tuple[Decimal, str] | None:
 
 def check_cap_voltage_rating(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
-    findings, understated = [], []
+    findings = []
     for comp in design.of_kind("capacitor"):
         ends = two_terminal_nets(comp)
         rated = _rated_volts(comp)
         coded = None if comp.dnp else _mpn_volts(comp)
-        if rated is not None and coded and coded[0] < rated:
-            understated.append((comp, rated, coded))
-        elif rated is None and coded:
+        if rated is None and coded:   # a part number rated below the stated value is part.mpn_value_mismatch
             rated = coded[0]
         if comp.dnp or ends is None or rated is None:
             continue
@@ -92,15 +90,41 @@ def check_cap_voltage_rating(snapshot: DesignSnapshot) -> list[Finding]:
                 f"{comp.reference} ({comp.value}) is rated {_volts(rated)} but sits between {rail} "
                 f"(nominal {_volts(volts)}) and {other}, so it is over-stressed.",
                 f"Use a capacitor rated for more than {_volts(volts)}; a 50 percent margin is common practice."))
-    if understated:   # one finding for the board: the same habit of copying a part number without its voltage code
-        refs = tuple(comp.reference for comp, _, _ in understated)
-        findings.append(Finding(
-            "cap.voltage_rating", Severity.WARNING,
-            f"{', '.join(refs[:6])}: the part number is rated lower than the value states", refs, (),
-            "; ".join(f"{comp.reference} ({comp.value}) {code} is a {_volts(coded)} part, the value says {_volts(rated)}"
-                      for comp, rated, (coded, code) in understated[:5]) + ". The bought part is rated lower than the "
-            "schematic claims.",
-            "Order the part numbers for the stated voltage, or correct the values if the lower rating is enough."))
+    return findings + _tantalum_derating(design)
+
+
+# Solid MnO2 tantalum (AVX TAJ, KEMET T491): rated voltage in the part number's last three digits.
+_MNO2_TANTALUM = re.compile(r"(?:TAJ[A-EHRSTUVWY]|T491[A-EHRSTUVWXY])\d{3}[JKM](\d{3})")
+_TANTALUM_VOLTS = {"004": "4", "006": "6.3", "010": "10", "016": "16", "020": "20", "025": "25", "035": "35",
+                   "050": "50"}
+
+
+def _tantalum_derating(design: _Design) -> list[Finding]:
+    """A solid tantalum run above 60 percent of its rating on a supply rail: in range, but well short of the usual
+    50 percent derating, so a turn-on surge can short it. The board works, so the finding is Info."""
+    findings = []
+    for comp in design.of_kind("capacitor"):
+        ends = two_terminal_nets(comp)
+        if comp.dnp or ends is None:
+            continue
+        codes = {_TANTALUM_VOLTS.get(m.group(1)) for text in comp.fields.values() if isinstance(text, str)
+                 for m in [_MNO2_TANTALUM.search(re.sub(r"\s+", "", text).upper())] if m}
+        if len(codes) != 1 or None in codes:
+            continue
+        rated = Decimal(codes.pop())
+        for rail, other in (ends, ends[::-1]):
+            volts = rail_voltage(rail)
+            if (volts is None or not _is_return(design, other) or _is_return(design, rail)
+                    or not rated * Decimal("0.6") < volts <= rated):
+                continue
+            findings.append(Finding(
+                "cap.voltage_rating", Severity.INFO,
+                f"{comp.reference} is a {_volts(rated)} tantalum on the {_volts(volts)} rail {rail}",
+                (comp.reference,), (rail,),
+                f"{comp.reference} ({comp.value}) is a solid tantalum rated {_volts(rated)} between {rail} "
+                f"(nominal {_volts(volts)}) and {other}, {volts / rated:.0%} of its rating. Solid tantalum is "
+                "normally run at no more than half its rating on a supply rail; a turn-on surge can short it.",
+                f"Use a tantalum rated at least {_volts(volts * 2)} (or a ceramic or polymer part)."))
     return findings
 
 

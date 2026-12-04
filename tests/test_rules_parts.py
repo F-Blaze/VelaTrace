@@ -82,7 +82,7 @@ def test_resistor_matching_mpn_is_quiet(value, mpn):
 
 
 @pytest.mark.parametrize("value,mpn", [
-    ("10uF", "CL10A106KP8NNNC"), ("10uF/16V", "CL10A106KP8NNNC"), ("10u", "CL10A106KP8NNNC"),
+    ("10uF", "CL10A106KP8NNNC"), ("10uF/10V", "CL10A106KP8NNNC"), ("10u", "CL10A106KP8NNNC"),
     ("1.5pF", "CL05C1R5CB5NNNC"), ("100n 0402", "GRM188R71H104KA93D"), ("100nF", "CC0603KRX7R9BB104"),
     ("33pF", "MC0603N330J500CT"), ("33p", "0603N330J500CT"), ("0.1uF", "0805B104K500NT"),
 ])
@@ -347,6 +347,21 @@ def test_description_tolerance_is_not_a_value():
     wrong = part("R1", "2k2", "Resistor_SMD:R_0603_1608Metric", ("1", "A"), ("2", "B"),
                  fields={"Description": "Resistor 1K 1% 0603"})
     assert [f.rule for f in rules(design(wrong), "part.mpn_value_mismatch")] == ["part.mpn_value_mismatch"]
+
+
+def test_spice_model_or_part_number_label_in_value_is_reported():
+    spice = part("FB1", 'Ferrite_Bead model="BLM18" type="L"', "Inductor_SMD:L_0603_1608Metric", ("1", "A"), ("2", "B"))
+    label = part("P1", "Part # 1234-ABC", "Connector:Conn_01x02", ("1", "A"), ("2", "B"))
+    hits = rules(design(spice, label, dataclasses.replace(label, reference="P2")), NONSTD)
+    assert [(f.severity, f.refs) for f in hits] == [(Severity.INFO, ("FB1", "P1", "P2"))]
+    assert "SPICE" in hits[0].evidence
+
+
+@pytest.mark.parametrize("value", ["10k", "BLM18PG221SN1", "Conn_01x02", "USB_C_Receptacle", "TYPE-C", "Model 3"])
+def test_ordinary_value_text_is_not_reported_as_a_label(value):
+    assert [f for f in rules(design(part("P1", value, "Connector:Conn_01x02", ("1", "A"), ("2", "B"))), NONSTD)
+            if "other text" in f.title] == []
+    assert rules(design(dnp(part("P1", "Part # 1", "Connector:Conn_01x02", ("1", "A"), ("2", "B")))), NONSTD) == []
 
 
 @pytest.mark.parametrize("value,symbol,hit", [

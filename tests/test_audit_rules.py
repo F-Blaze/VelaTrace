@@ -400,6 +400,35 @@ def test_floating_inputs_stay_flagged_where_a_pin_must_be_driven():
         assert [f.rule for f in rules(design(chip), "pin")] == ["pin.input_floating"]
 
 
+def nc_input(number, name=""):
+    return (number, f"unconnected-(U1-Pad{number})", name, "input+no_connect")
+
+
+def quad(value, *pins):
+    return part("U1", value, "Package_SO:SOIC-14", ("4", "+5V", "V+", "power_in"), ("11", "GND", "V-", "power_in"),
+                ("1", "unconnected-(U1-Pad1)", "", "output+no_connect"), *pins)
+
+
+def test_unused_opamp_section_with_no_connect_inputs_is_reported():
+    found = rules(design(quad("LM324", nc_input("2"), nc_input("3"))), "pin")   # real board: unnamed pins
+    assert [(f.rule, f.severity, f.refs) for f in found] == [("pin.input_floating", Severity.INFO, ("U1",))]
+    assert "unused amplifier section" in found[0].title
+    named = rules(design(quad("OPA2340", nc_input("2", "-"), nc_input("3", "+"))), "pin")
+    assert [f.refs for f in named] == [("U1",)]
+
+
+@pytest.mark.parametrize("value,pins", [
+    ("LM386", [nc_input("1", "GAIN"), nc_input("8", "GAIN")]),   # open GAIN pins: datasheet gain of 20
+    ("INA240A2", [nc_input("1", "NC")]),
+    ("OP07", [nc_input("1", "VOS"), nc_input("8", "VOS")]),
+    ("LMH6611", [nc_input("5", "~{DISABLE}")]),
+    ("MAX3232", [nc_input("10", "T2IN")]),
+    ("74HC14", [nc_input("3")]),                                  # unnamed, but not an op-amp family
+])
+def test_no_connect_inputs_that_may_float_stay_quiet(value, pins):
+    assert rules(design(quad(value, *pins)), "pin") == []
+
+
 # --- duplicates -------------------------------------------------------------------------
 
 def test_identical_parallel_ics():
@@ -1138,6 +1167,33 @@ def test_passive_part_number_case_size_differs_from_footprint():
     assert [(f.refs, "is 0603 but the footprint is 0402" in f.title) for f in found] == [(("C3", "C11"), True)]
 
 
+def test_case_size_read_from_a_symbol_named_after_the_part():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_parts import check_footprint_kind_mismatch
+    cap = lambda ref, fp, lib_id, **more: Component(ref, "10uF", f"Capacitor_SMD:C_{fp}_1608Metric",
+                                                    (Pin("1", "+3V3"), Pin("2", "GND")), fields={"lib_id": lib_id, **more})
+    found = check_footprint_kind_mismatch(DesignSnapshot((
+        cap("C1", "0603", "easyeda:CL05A106MP5NUNC"), cap("C2", "0402", "easyeda:CL05B104KO5NNNC"),
+        cap("C3", "0603", "Device:C"), cap("C4", "0603", "lib:CL05A106MP5NUNC", MPN="CL10A106MP8NNNC")), "t"))
+    # C4: an MPN field wins over the symbol name.
+    assert [(f.refs, "symbol name 'CL05A106MP5NUNC'" in f.evidence) for f in found] == [(("C1",), True)]
+
+
+@pytest.mark.parametrize("ref,value,footprint,fields,hit", [
+    ("F1", "1.1A", "Fuse:Fuse_0805_2012Metric", {"MPN": "MF-MSMF110-2"}, True),
+    ("F2", "1.1A", "Fuse:Fuse_1812_4532Metric", {"MPN": "MF-MSMF110-2"}, False),
+    ("L3", "DFE252012P-4R7M", "Resistor_SMD:R_0805_2012Metric", {}, True),
+    ("FB1", "BLM18AG601SN1D", "Inductor_SMD:L_0402_1005Metric", {}, True),
+    ("FB2", "BLM18AG601SN1D", "Inductor_SMD:L_0603_1608Metric", {}, False),
+    ("L1", "27nH", "Inductor_SMD:L_0603_1608Metric", {"MPN": "LQG15HS27NJ02D"}, True),
+    ("L2", "4u7", "Inductor_SMD:L_1008_2520Metric", {"MPN": "DFE252012P-4R7M"}, False)])
+def test_bead_inductor_and_ptc_case_size_from_part_number(ref, value, footprint, fields, hit):
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_parts import check_footprint_kind_mismatch
+    comp = Component(ref, value, footprint, (Pin("1", "+5V"), Pin("2", "VBUS")), fields=fields)
+    assert bool(check_footprint_kind_mismatch(DesignSnapshot((comp,), "t"))) is hit
+
+
 def test_esp32_module_antenna_variant_differs_from_footprint():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.rules_parts import check_footprint_kind_mismatch
@@ -1154,9 +1210,11 @@ def test_mlcc_part_number_voltage_code():
     from velatrace.rules_ratings import check_cap_voltage_rating
     cap = lambda ref, value, mpn, rail="+3V3": Component(ref, value, "Capacitor_SMD:C_0603_1608Metric",
                                                          (Pin("1", rail), Pin("2", "GND")), fields={"MPN": mpn})
-    found = check_cap_voltage_rating(DesignSnapshot((cap("C15", "10uF 50v", "GRM188R61A106ME69D"),
-                                                     cap("C16", "1uF 50v", "GRM188R61A105KA61D")), "t"))
-    assert [f.refs for f in found] == [("C15", "C16")]
+    from velatrace.rules_parts import check_mpn_value_mismatch
+    pair = DesignSnapshot((cap("C15", "10uF 50v", "GRM188R61A106ME69D"), cap("C16", "1uF 50v", "GRM188R61A105KA61D")), "t")
+    found = check_mpn_value_mismatch(pair)
+    assert [(f.rule, f.refs) for f in found] == [("part.mpn_value_mismatch", ("C15", "C16"))]
+    assert check_cap_voltage_rating(pair) == []
     over = check_cap_voltage_rating(DesignSnapshot((cap("C1", "10uF", "GRM188R61A106ME69D", "+12V"),), "t"))
     assert [f.title for f in over] == ["C1 is rated 10 V on the 12 V rail +12V"]
     assert check_cap_voltage_rating(DesignSnapshot((cap("C2", "100nF", "CL10B104KB8NNNC", "+12V"),), "t")) == []

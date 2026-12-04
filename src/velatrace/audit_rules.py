@@ -1129,6 +1129,18 @@ def _is_gpio(pin: Pin) -> bool:
     return any(_GPIO_TOKEN.fullmatch(t) for t in tokens) and not any(_STRAP_TOKEN.fullmatch(t) for t in tokens)
 
 
+_OPAMP_PART = re.compile(r"(?<![A-Z0-9])(?:LM324|LM358|LM2904|LM2902|TL07[124]|TL08[124]|NE5532|MC33078|RC4558|"
+                         r"LM833|MCP600[1-4]|MCP6L0[124]|LMV32[14]|LMV358|AS358|AS324)")
+
+
+def _unused_amp_input(pin: Pin, opamp: bool) -> bool:
+    """A no-connect-flagged amplifier input: named +/-/IN+/IN-, or unnamed on a known op-amp family."""
+    if pin.electrical_type.strip().lower() != "input+no_connect":
+        return False
+    name = re.sub(r"[~{}\s]", "", pin.name.upper())
+    return bool(_AMP_INPUT_PIN.fullmatch(name)) or (opamp and not name)
+
+
 def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
     """IC input pins (schematic pin type) left unconnected without a no-connect flag."""
     design = _Design(snapshot)
@@ -1140,6 +1152,21 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         family = f"{ic.value} {mpn_of(ic) or ''}".upper()
         open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(family) for name in names}
+        # An op-amp's unused section: a no-connect flag does not make its inputs safe to float (they pick up
+        # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
+        opamp = bool(_OPAMP_PART.search(family))
+        spare = [pin for pin in ic.pins if _unused_amp_input(pin, opamp) and _open_net(design, ic, pin)]
+        if spare:
+            findings.append(Finding(
+                "pin.input_floating", Severity.INFO,
+                f"{ic.reference} has an unused amplifier section with open inputs "
+                f"({', '.join(pin.name or pin.number for pin in spare)})", (ic.reference,),
+                tuple(pin.net for pin in spare),
+                f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in spare)} are amplifier inputs flagged "
+                "no-connect. Floating inputs of an unused op-amp section pick up noise; the section can oscillate "
+                "or draw extra supply current.",
+                "Tie the unused section off as the datasheet suggests: + input to a mid-rail or ground reference "
+                "and the output to the - input (voltage follower)."))
         floating = [pin for pin in ic.pins if _in4_input_like(pin)
                     and _open_net(design, ic, pin) and not _is_gpio(pin)
                     and not _TRIM_PIN.search(pin.name.upper())
