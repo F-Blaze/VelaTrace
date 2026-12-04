@@ -1026,6 +1026,22 @@ def test_two_spellings_of_one_rail_are_a_split_rail():
     assert check_rail_split(DesignSnapshot(local, "t")) == []
 
 
+def test_regulator_package_letters_against_the_footprint():
+    from velatrace.models import Component, DesignSnapshot, Pin
+    from velatrace.rules_parts import check_mpn_value_mismatch
+    pins = (Pin("1", "GND"), Pin("2", "+5V"), Pin("3", "VIN"))
+    wrong = Component("U1", "LM1117S-5.0", "lib:TO-220-3_Horizontal_TabDown", pins)
+    found = [f for f in check_mpn_value_mismatch(DesignSnapshot((wrong,), "t"))]
+    assert [f.title for f in found] == ["U1 LM1117S-5.0 is the TO-263 version but the footprint is TO-220"]
+    quiet = (Component("U1", "LM1117MPX-3.3/NOPB", "Package_TO_SOT_SMD:SOT-223-3_TabPin2", pins),
+             Component("U2", "LM1117T-5.0", "Package_TO_SOT_THT:TO-220-3_Vertical", pins),
+             Component("U3", "LM317", "Package_TO_SOT_SMD:TO-252-2", pins, fields={"MPN": "LM317D2T"}),
+             Component("U4", "LM1117-3.3", "Package_TO_SOT_THT:TO-220-3_Vertical", pins),
+             Component("U5", "LM2940S-5.0", "Package_TO_SOT_SMD:TO-263-3_TabPin2", pins))
+    titles = [f.title for f in check_mpn_value_mismatch(DesignSnapshot(quiet, "t"))]
+    assert titles == ["U3 LM317D2T is the TO-263 version but the footprint is TO-252"]
+
+
 def test_part_field_mpns_and_smd_part_numbers_on_through_hole_footprints():
     from velatrace.models import Component, DesignSnapshot, Pin
     from velatrace.rules_parts import check_mpn_value_mismatch

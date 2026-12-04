@@ -174,7 +174,7 @@ def check_mpn_value_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
             "and the BOM orders another.",
             f"Make the Value and {name} name the same part (or note the substitute on purpose)."))
     findings += (_type_mismatch(snapshot) + _coded_mismatch(snapshot) + _case_too_small(snapshot)
-                 + _voltage_code_mismatch(snapshot))
+                 + _voltage_code_mismatch(snapshot) + _regulator_suffix(snapshot))
     for comp, name, text in package:
         chip = ar.part_kind(comp) in {"resistor", "capacitor"}
         thing = "a surface-mount chip part" if chip else "a surface-mount (DPAK/D2PAK) regulator"
@@ -339,6 +339,43 @@ def _regulator_package(comp: Component) -> tuple[str, str] | None:
         if _SMD_78XX.fullmatch(code) and re.search(r"(?i)TO-220|TO-92|TO-3P", comp.footprint):
             return name, text
     return None
+
+
+# Regulator ordering codes whose letters name the package (TI/ST/onsemi datasheets).
+_REGULATOR_SUFFIX = (
+    (re.compile(r"LM1117(MPX?|S|T|DTX?)-?(?:ADJ|\d\.\d|\d\d)(?:/NOPB|_NOPB)?"),
+     {"MP": "SOT-223", "MPX": "SOT-223", "S": "TO-263", "T": "TO-220", "DT": "TO-252", "DTX": "TO-252"}),
+    (re.compile(r"LM317(T|LZ|D2T|EMP|KCS|KCT)(?:G|R4G|-?TR|/NOPB)?"),
+     {"T": "TO-220", "LZ": "TO-92", "D2T": "TO-263", "EMP": "SOT-223", "KCS": "TO-220", "KCT": "TO-220"}),
+    (re.compile(r"LM2940(CT|S|IMP)-?(?:\d\.\d|\d\d)(?:/NOPB)?"), {"CT": "TO-220", "S": "TO-263", "IMP": "SOT-223"}),
+)
+_PACKAGE_LAND = {"SOT-223": r"SOT-223", "TO-263": r"TO-263|D2PAK|DDPAK", "TO-252": r"TO-252|(?<![D2])DPAK",
+                 "TO-220": r"TO-220", "TO-92": r"TO-92"}
+
+
+def _regulator_suffix(snapshot: DesignSnapshot) -> list[Finding]:
+    """An LM1117/LM317/LM2940 whose package letters name another package than the footprint (LM1117S on TO-220)."""
+    findings = []
+    for comp in snapshot.components:
+        land = [pkg for pkg, pattern in _PACKAGE_LAND.items() if re.search(pattern, comp.footprint, re.I)]
+        if comp.dnp or len(land) != 1:
+            continue
+        for name, text in [("Value", comp.value), *_text_fields(comp, _PART_FIELDS)]:
+            code = re.sub(r"\s+", "", text).upper()
+            hit = next(((m, table) for rx, table in _REGULATOR_SUFFIX if (m := rx.fullmatch(code))), None)
+            if hit is None:
+                continue
+            package = hit[1][hit[0].group(1)]
+            if package != land[0]:
+                findings.append(Finding(
+                    "part.mpn_value_mismatch", Severity.WARNING,
+                    f"{comp.reference} {text} is the {package} version but the footprint is {land[0]}",
+                    (comp.reference,), (),
+                    f"The letters '{hit[0].group(1)}' in {name} '{text}' order the {package} package; the footprint "
+                    f"{comp.footprint.split(':', 1)[-1]} is {land[0]}, so the bought part will not fit.",
+                    "Order the version whose package matches the footprint, or change the footprint."))
+            break
+    return findings
 
 
 def _ref_order(ref: str) -> tuple[str, int]:
