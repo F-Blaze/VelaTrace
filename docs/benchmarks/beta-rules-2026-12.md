@@ -2,7 +2,9 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result: **none passes; all five stay beta.**
+the rules were not tuned on, with at least 20 ruled findings**. Result after three held-out rounds: **none passes; all five stay beta.** The latest round (C) gives
+`decoupling.missing` 73%, `net.single_pin` 68%, `pin.input_floating` 63%, `i2c.pullup.missing` 14% and
+`connector.usbc_cc_missing` 0 of 1.
 
 ## Method
 
@@ -15,6 +17,9 @@ the rules were not tuned on, with at least 20 ruled findings**. Result: **none p
     inputs, dev-board decoupling), which were found on the older seen boards only.
   - Round B: 327 different boards. Measures the second set of fixes, which were found by studying round A's
     rulings. Round A is therefore tuning data for round B's code and is not reused for its numbers.
+  - Round C: 360 more boards (no owner shared with A or B). Measures the third set of fixes, found by studying
+    round B's rulings. Its root schematic is the project whose sheet no other sheet uses, so a sub-sheet is no
+    longer exported on its own (the cause of round B's 4 `wrong` net.single_pin rulings).
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -58,7 +63,24 @@ against about 9 acceptable ones, so it was taken out before submitting; those pa
 grouped note again. Recounted from the same rulings without it, `net.single_pin` is 77 / 105 = 73% on round A
 (the before code) and 51 / 101 = 50% on round B; still far below the bar.
 
-## Why each rule stays beta (round B rulings)
+## Round C (decisive)
+
+Code before = `106aa83`; after = `ef560cd` (all three sets of fixes). 306 findings on 119 boards, all ruled.
+
+| Rule | Before: real / ruled | After: real / ruled (boards) | 95% CI | Board-weighted |
+|---|---|---|---|---|
+| `decoupling.missing` | 55 / 81 = 68% | 51 / 70 = **73%** (57) | 61-82% | 75% |
+| `i2c.pullup.missing` | 2 / 16 = 12% | 2 / 14 = **14%** (7) | 4-40% | 14% |
+| `net.single_pin` | 64 / 146 = 44% | 63 / 93 = **68%** (38) | 58-76% | 68% |
+| `pin.input_floating` | 29 / 58 = 50% | 29 / 46 = **63%** (29) | 49-75% | 67% |
+| `connector.usbc_cc_missing` | 0 / 1 | 0 / 1 | - | - |
+
+The fixes removed 64 acceptable and 8 wrong findings and dropped 6 real ones: four `decoupling.missing` findings
+on NSi6651A gate drivers that the schematic marks DNP and excluded from the board (skipped on purpose), an unused
+XIAO 3V3 output whose label hinted at a 5 V pull-up mistake, and a W5500 finding that now names only pin 23
+(still reported). `connector.usbc_cc_missing` over all three rounds: 8 of 11 real; too few for the bar.
+
+## Remaining causes seen in round B
 
 - `decoupling.missing` (24 acceptable, 13 wrong): plug-in boards the new module patterns do not name (ProMicro,
   BLE Micro Pro, LOLIN D32, LM2596/MT3608 buck modules, HLK-PM03 mains module, an OLED module); pins a symbol
@@ -79,9 +101,10 @@ grouped note again. Recounted from the same rulings without it, `net.single_pin`
 
 ## Next steps
 
-Skip DNP and `exclude_from_board` parts in `pin.input_floating`; read `C_1UF_0603`-style and placeholder values
-in the VDDA check; widen the plug-in board names (ProMicro, LOLIN, buck/boost modules, HLK mains modules). Each
-needs a fresh held-out round of its own before any of these rules can leave beta; two rounds of about 300
-boards also showed that one round alone can swing by tens of points for these rules.
+Round C's fixes (DNP/off-board parts, power modules, unreadable VDDA values, template headers) came from
+round B and moved every rule up on round C, but each round so far has found new false-positive families, and
+single rounds of about 300 boards swing by tens of points. `decoupling.missing` is closest (73%, upper bound
+82%). A rule should leave beta only after a fresh round measures it at the bar; round C's rulings are now
+tuning data.
 
 Bench files: `VelaTrace-bench/fresh15/` (manifests, worklists, blind batches, rulings, `tools/score.py`).
