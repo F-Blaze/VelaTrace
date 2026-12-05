@@ -2482,10 +2482,11 @@ INFO_RULES = frozenset({"decoupling.far", "decoupling.missing", "value.missing",
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
                         "fit.pitch", "fit.unverified"})
 
-# Below the 80% bar on held-out boards (2026-10 benchmark; again on 327 fresh boards in 2026-12, see
+# Below the 80% bar on held-out boards (2026-10 benchmark; again in the 2026-12 rounds, see
 # docs/benchmarks/beta-rules-2026-12.md): shown as notes, not warnings, until a held-out round proves them.
-# Remove a rule here to restore its severity.
-BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
+# Remove a rule here to restore its severity. decoupling.missing left in 2026-12 (86% on 360 fresh boards, round
+# D); it stays Info through INFO_RULES.
+BETA_RULES = frozenset({"i2c.pullup.missing",
                         "net.single_pin", "pin.input_floating",
                         # High-speed checks: not yet measured on unseen boards.
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",

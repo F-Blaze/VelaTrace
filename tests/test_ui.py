@@ -595,18 +595,19 @@ class UiTests(unittest.TestCase):
 
     def test_gate_experimental_note_and_setting(self):
         from PySide6.QtWidgets import QLabel
+        from velatrace.audit_rules import experimental_note
         from velatrace.ui import Settings, SettingsDialog
         texts = lambda: [item.text() for item in self.window.card_container.findChildren(QLabel)]
         note = "experimental notes hidden (Setup → Hide experimental checks is on)"
         self.assertEqual(self.window.hidden_experimental, 0)  # shown by default
         self.assertFalse([text for text in texts() if "experimental notes hidden" in text])
-        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 2)
+        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 1)  # decoupling.missing is stable
         self.window.settings.hide_experimental = True  # a re-check with the box ticked hides them
         self.window.findings = self.window.check_design(self.window.audit_snapshot)
         self.window.render_cards()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.assertEqual(self.window.hidden_experimental, 2)
-        self.assertIn(f"2 {note}", texts())
+        self.assertEqual(self.window.hidden_experimental, 1)
+        self.assertIn(experimental_note(1), texts())
         self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 0)
         # Default off, saved, restored, and offered as a checkbox in Setup.
         self.assertFalse(Settings().hide_experimental)

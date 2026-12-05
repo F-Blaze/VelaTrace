@@ -2,9 +2,9 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result after three held-out rounds: **none passes; all five stay beta.** The latest round (C) gives
-`decoupling.missing` 73%, `net.single_pin` 68%, `pin.input_floating` 63%, `i2c.pullup.missing` 14% and
-`connector.usbc_cc_missing` 0 of 1.
+the rules were not tuned on, with at least 20 ruled findings**. Result after four held-out rounds: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves beta;
+the other four stay beta.** Round C, the last round that measured all five, gave `net.single_pin` 68%,
+`pin.input_floating` 63%, `i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1.
 
 ## Method
 
@@ -20,6 +20,8 @@ the rules were not tuned on, with at least 20 ruled findings**. Result after thr
   - Round C: 360 more boards (no owner shared with A or B). Measures the third set of fixes, found by studying
     round B's rulings. Its root schematic is the project whose sheet no other sheet uses, so a sub-sheet is no
     longer exported on its own (the cause of round B's 4 `wrong` net.single_pin rulings).
+  - Round D: 360 more boards (no owner shared with A-C). Measures a fourth set of `decoupling.missing` fixes found
+    from round C's rulings; only `decoupling.missing` findings were ruled.
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -79,6 +81,24 @@ The fixes removed 64 acceptable and 8 wrong findings and dropped 6 real ones: fo
 on NSi6651A gate drivers that the schematic marks DNP and excluded from the board (skipped on purpose), an unused
 XIAO 3V3 output whose label hinted at a 5 V pull-up mistake, and a W5500 finding that now names only pin 23
 (still reported). `connector.usbc_cc_missing` over all three rounds: 8 of 11 real; too few for the bar.
+
+## Round D: decoupling.missing
+
+Code before = `106aa83`; after = `623a4f9` (the round-C stack plus breakout boards drawn as U parts, capacitors on
+reused footprints, SDA/STDBY pins typed power, hot-swap inputs). 118 findings on 54 boards, all ruled.
+
+| | Real / ruled | Precision | 95% CI |
+|---|---|---|---|
+| Before any fix | 92 / 117 | 79% | 70-85% |
+| **After** | **92 / 107** | **86%** | 78-91% |
+| After, board-weighted (46 boards) | - | 83% | - |
+| After, without the board holding 28 findings (all real) | 64 / 79 | 81% | 71-88% |
+
+The fixes removed 8 acceptable and 2 wrong findings and no real one. Every view is at or above 80% with far
+more than 20 findings, so `decoupling.missing` leaves `BETA_RULES`; it stays an Info finding (`INFO_RULES`).
+Two cautions: the 95% lower bound is below 80%, and the code before any fix already scored 79% on these boards
+(round C's before score was 68%), so this round was easier than C. The remaining false positives are modules
+and breakouts that still read as ICs, and symbols that type signal pins as power.
 
 ## Remaining causes seen in round B
 
