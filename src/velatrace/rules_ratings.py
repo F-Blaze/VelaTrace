@@ -856,6 +856,9 @@ def _vdda_small(design: _Design) -> list[Finding]:
         for comp, _ in design.nodes.get(pin.net, ()):
             ends = two_terminal_nets(comp)
             value = parse_value(comp.value, "capacitor") if design.kind[comp.reference] == "capacitor" else None
+            if design.kind[comp.reference] == "capacitor" and ends and not value:
+                total = None  # a capacitor whose value cannot be read ('C', 'C_1UF_0603'): cannot judge the total
+                break
             if value and ends:
                 other = ends[1] if ends[0] == pin.net else ends[0]
                 if other in design.grounds or _is_return(design, other):

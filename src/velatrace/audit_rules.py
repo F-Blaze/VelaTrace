@@ -116,7 +116,9 @@ _NOT_SUPPLY_TOKEN = re.compile(
     r"(?:SW|LX|PH|PHASE|DCC\w*|N?EN|PG|PGOOD|BOOT|BST|VCP|CP|CAP|VCAP|CFLY)\d*|SWITCH|N?ENABLE|SHDN|SHUTDOWN|"
     r"RUN|UVLO|V?REF\w*|V?FB\d*|\w*SENSE\w*|\w*SNS\w*|BATP|BATN|HV|VSTART|"
     # STM32WB/U5 SMPS switch node (VLXSMPS); half-bridge gate-drive outputs some symbols type power (TMC5160 HA1..LB2)
-    r"V?LX\w*|[HL][ABC]\d|G[HL][ABC]?\d?")
+    r"V?LX\w*|[HL][ABC]\d|G[HL][ABC]?\d?|"
+    # motor-driver current-mirror outputs (IPROPI) some symbols type power; AC mains inputs of an AC/DC module (AC/L)
+    r"IPROPI\d*|AC")
 _LED_VDD_PIN = re.compile(r"V?DD|VCC|V\+")
 # Op-amp offset-null/trim and compensation pins: left open when unused, per datasheets.
 _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
@@ -217,7 +219,11 @@ def _is_addressable(comp: Component) -> bool:
 # decoupling, pull-ups and reset parts are on that board, so they are modules, not bare ICs.
 _PLUGIN_BOARD = re.compile(r"DEV.?KIT|DEV.?BOARD|BLUE.?PILL|BLACK.?PILL|SUPER.?MINI|BREAKOUT|(?<![A-Z])GY-?\d{2,3}(?!\d)|"
                            r"(?<![A-Z])PICO(?:W|2W?|H|_?W)?(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS|D1.?MINI|"
-                           r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)")
+                           r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)|PRO.?MICRO|NICE.?NANO|BLE.?MICRO.?PRO|LOLIN")
+# A DC/DC module's pins: an input pair and an output pair named with signs (VIN+/VIN-, OUT+/-VO ...). Op-amps have
+# IN+/IN- but an unsigned OUT, so both pairs are required.
+_MODULE_IN_PIN = re.compile(r"[+-]?V?IN[+-]?")
+_MODULE_OUT_PIN = re.compile(r"[+-]V?(?:OUT|O)|V?(?:OUT|O)[+-]")
 
 
 def part_kind(comp: Component) -> str:
@@ -248,6 +254,10 @@ def part_kind(comp: Component) -> str:
             if library.startswith(lib):
                 return guess
         return "other"
+    names = {re.sub(r"[_{}~]", "", pin.name.upper()) for pin in comp.pins}
+    if (kind == "ic" and len(comp.pins) <= 8 and any(_MODULE_OUT_PIN.fullmatch(n) for n in names)
+            and any(_MODULE_IN_PIN.fullmatch(n) and ("+" in n or "-" in n) for n in names)):
+        return "module"  # a buck/boost board placed as one part: its own input and output capacitors
     if kind == "resistor" and len({pin.number for pin in comp.pins if pin.number}) >= 4:
         return "resistor_array"  # an R-prefixed array/network (R_Cat16-4, R_Array_Convex): several resistors
     return kind
@@ -581,6 +591,8 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
     base_returns = design.grounds | {net for net in design.nodes if _is_return(design, net)}
     findings = []
     for ic in design.of_kind("ic"):
+        if _not_built(ic):
+            continue  # unfitted, or a symbol kept off the board: nothing to decouple on the built board
         supply_pins = _supply_pins(design, ic)
         # 1-Wire sensors, references and supervisors in TO-92/SOT-23-3 draw microamps and need no bypass;
         # a 3-pin regulator still does (input/output caps).
