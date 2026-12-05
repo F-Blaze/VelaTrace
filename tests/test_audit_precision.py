@@ -175,6 +175,18 @@ def test_floating_inputs_the_datasheet_allows_stay_quiet():
     assert [f.refs for f in rules(design(chip("DRV8316CT", "nSLEEP")), "pin")] == [("U1",)]
     assert [f.refs for f in rules(design(chip("TPS7A0233", "EN")), "pin")] == [("U1",)]
 
+
+def test_plugin_boards_are_modules_and_their_labels_are_documentation():
+    kit = part("U1", "ESP32-DevKitC-32E", "Custom:ESP32_DevKitC", ("1", "USB_5V", "5V", "power_in"),
+               ("2", "GND", "GND", "power_in"), ("3", "/TXD", "TX0", "bidirectional"),
+               ("4", "unconnected-(U1-EN-Pad4)", "EN", "input"))
+    assert rules(design(kit, cap()), "decoupling") == [] and rules(design(kit, cap()), "pin") == []
+    assert [f for f in rules(design(kit, cap()), "net.single_pin") if "U1" in f.refs] == []
+    pill = part("U2", "BluePill_STM32F103C8", "Custom:BluePill", ("1", "+3V3", "3V3", "power_out"),
+                ("2", "GND", "GND", "power_in"))
+    assert [f for f in rules(design(pill, cap()), "net.single_pin") if "U2" in f.refs] == []
+
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
