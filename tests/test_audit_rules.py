@@ -88,7 +88,7 @@ def test_parse_resistance(text, ohms):
 def test_decoupling_missing_and_present():
     found = rules(design(ic()), "decoupling")
     assert [(f.rule, f.severity, f.refs, f.nets) for f in found] == [
-        ("decoupling.missing", Severity.INFO, ("U1",), ("+3V3",))]  # beta rule
+        ("decoupling.missing", Severity.INFO, ("U1",), ("+3V3",))]  # Info rule (stable since 2026-12)
     assert found[0].title == "U1 has no decoupling capacitor on +3V3"
     assert found[0].cost_delta > 0
     assert rules(design(ic(), cap()), "decoupling") == []
@@ -706,8 +706,8 @@ def gate_board():
 def test_gate_experimental_rules_are_the_light_beta_rules():
     assert audit_rules.EXPERIMENTAL_RULES == audit_rules.BETA_RULES - {
         rule for rule in audit_rules.BETA_RULES if rule.startswith(("hs.", "fit.", "pcb."))}
-    assert {"decoupling.missing", "i2c.pullup.missing", "net.single_pin", "pin.input_floating"} \
-        <= audit_rules.EXPERIMENTAL_RULES
+    assert {"i2c.pullup.missing", "net.single_pin", "pin.input_floating"} <= audit_rules.EXPERIMENTAL_RULES
+    assert "decoupling.missing" not in audit_rules.EXPERIMENTAL_RULES  # measured stable on held-out boards
     assert not any(rule.startswith(("hs.", "fit.", "pcb.")) for rule in audit_rules.EXPERIMENTAL_RULES)
 
 
