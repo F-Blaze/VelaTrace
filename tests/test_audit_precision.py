@@ -205,6 +205,21 @@ def test_reset_pins_with_internal_pull_ups_may_float():
     assert rules(design(chip("RP2040", "RUN")), "pin") == []
 
 
+def test_i2c_pullup_in_a_resistor_array_i2s_lines_and_tvs_parts():
+    mcu = part("U1", "MCU", "Package_QFP:LQFP-32", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
+               ("3", "/SDA", "PB7", "bidirectional"), ("4", "/SCL", "PB6", "bidirectional"),
+               ("5", "/I2S_SDA", "PA1", "bidirectional"))
+    sensor = part("U2", "BME280", "Package_LGA:LGA-8", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
+                  ("3", "/SDA", "SDI", "bidirectional"), ("4", "/SCL", "SCK", "input"))
+    array = part("R4", "2.2k", "Resistor_SMD:R_Cat16-4", ("1", "/SCL"), ("8", "+3V3"), ("2", "/SDA"), ("7", "+3V3"),
+                 ("3", "/X"), ("6", "+3V3"), ("4", "/Y"), ("5", "+3V3"))
+    assert rules(design(mcu, sensor, array, cap()), "i2c.pullup.missing") == []
+    assert {f.nets[0] for f in rules(design(mcu, sensor, cap()), "i2c.pullup.missing")} == {"/SDA", "/SCL"}
+    tvs = part("U9", "PESD3V3L2BT", "Package_TO_SOT_SMD:SOT-23", ("1", "/SDA"), ("2", "/SCL"), ("3", "GND"))
+    plug = part("J1", "Conn_01x04", "Connector_JST:JST_SH_SM04B", ("1", "/SDA"), ("2", "/SCL"), ("3", "GND"), ("4", "+3V3"))
+    assert rules(design(tvs, plug, cap()), "i2c.pullup.missing") == []
+
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
