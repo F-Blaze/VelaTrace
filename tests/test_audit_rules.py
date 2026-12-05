@@ -420,8 +420,8 @@ def test_floating_inputs_with_internal_pulls_are_allowed_per_part_family():
 
 
 def test_floating_inputs_stay_flagged_where_a_pin_must_be_driven():
-    reset = part("U1", "STM32F103", "Package_QFP:LQFP-48", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
-                 open_input("3", "NRST"))
+    reset = part("U1", "AP2112K-3.3", "Package_TO_SOT_SMD:SOT-23-5", ("1", "+5V", "VIN", "power_in"),
+                 ("2", "GND", "GND", "power_in"), open_input("3", "EN"))  # STM32 NRST has an internal pull-up
     opamp = part("U1", "LM358", "Package_SO:SOIC-8", ("1", "+5V", "V+", "power_in"), ("2", "GND", "V-", "power_in"),
                  open_input("3", "+"))
     gate = part("U1", "74HC00", "Package_SO:SOIC-14", ("1", "+3V3", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
@@ -1220,7 +1220,7 @@ def test_w5500_reserved_pins_must_be_grounded():
     from velatrace.rules_ratings import check_reserved_pins
     chip = lambda net: Component("U2", "W5500", "", (Pin("23", net(23), "RSVD"), Pin("38", net(38), "RSVD"), Pin("1", "GND", "GND")))
     (found,) = check_reserved_pins(DesignSnapshot((chip(lambda n: f"unconnected-(U2-RSVD-Pad{n})"),), "t"))
-    assert found.refs == ("U2",) and "23, 38" in found.title
+    assert found.refs == ("U2",) and "reserved pin 23 is" in found.title  # 38-42 stay open in WIZnet's designs
     assert check_reserved_pins(DesignSnapshot((chip(lambda n: "GND"),), "t")) == []
 
 

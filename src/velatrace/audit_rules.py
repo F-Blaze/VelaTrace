@@ -139,6 +139,8 @@ _OPEN_OK_BY_PART = (
     (re.compile(r"DRV8316"), {"MODE", "GAIN", "SLEW", "OCP", "SR"}),
     # BQ76942/BQ76952 multifunction pins: unused, they stay disabled in the default configuration and may float.
     (re.compile(r"BQ769[45]2"), {"TS3", "DCHG", "DDSG", "FUSE", "PCHG", "PDSG"}),
+    # Reset inputs with an internal pull-up (STM32 NRST ~40 kOhm, RP2040/RP2350 RUN, SX126x NRESET): open = running.
+    (re.compile(r"STM32"), {"NRST"}), (re.compile(r"RP2040|RP2350"), {"RUN"}), (re.compile(r"SX126\d"), {"NRESET"}),
 )
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they

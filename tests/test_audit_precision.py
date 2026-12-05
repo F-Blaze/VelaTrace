@@ -197,6 +197,14 @@ def test_switch_node_and_gate_drive_pins_are_not_supplies():
     assert [f.nets for f in found] == []
 
 
+def test_reset_pins_with_internal_pull_ups_may_float():
+    def chip(value, pin_name):
+        return part("U1", value, "Package_QFP:LQFP-48", ("1", "+3V3", "VDD", "power_in"),
+                    ("2", "GND", "VSS", "power_in"), ("7", "unconnected-(U1-X-Pad7)", pin_name, "input"))
+    assert rules(design(chip("STM32G030F6P6", "NRST")), "pin") == []
+    assert rules(design(chip("RP2040", "RUN")), "pin") == []
+
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
