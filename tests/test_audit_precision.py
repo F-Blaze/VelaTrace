@@ -255,6 +255,20 @@ def test_power_modules_unfitted_chips_and_unreadable_caps_are_not_judged():
     assert rules(design(replace(chip, dnp=True), feed), "decoupling.missing") == []
     assert [f.refs for f in rules(design(chip, feed), "decoupling.missing")] == [("U5",)]
 
+
+def test_shield_templates_header_supplies_relay_nc_and_drawings_are_not_dangling():
+    shield = part("J1", "Arduino_Power", "Connector_PinSocket_2.54mm:PinSocket_1x08", ("1", "/IOREF"), ("2", "/RESET"),
+                  ("3", "+3V3"), ("4", "+5V"), ("5", "GND"), ("6", "/VIN"))
+    load = part("U1", "MCU", "Package_QFP:LQFP-32", ("1", "+5V", "VDD", "power_in"), ("2", "GND", "GND", "power_in"))
+    relay = part("K1", "G5LE-1", "Relay_THT:Relay_SPDT_Omron-G5LE-1", ("1", "/COIL"), ("2", "GND"), ("3", "/COM"),
+                 ("4", "/K1_NC", "NC"), ("5", "/LAMP", "NO"))
+    drawing = part("U9", "PAM8403", "Package_SO:SOIC-16", ("1", "/INL", "INL", "input"), fields={"exclude_from_board": "yes"})
+    found = rules(design(shield, load, relay, drawing, cap(a="+5V")), "net.single_pin")
+    assert {f.nets[0] for f in found} == {"/COIL", "/COM", "/LAMP"}  # only the genuinely dangling relay nets
+    board_link = part("J6", "Conn_02x10_Odd_Even", "Connector_PinHeader_2.54mm:PinHeader_2x10_P2.54mm_Vertical",
+                      ("19", "+15V_IN"), ("20", "GND"))  # a plain header: its unused supply input is still reported
+    assert [f.nets for f in rules(design(board_link, load, cap(a="+5V")), "net.single_pin")] == [("+15V_IN",)]
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):

@@ -1091,13 +1091,21 @@ def _repeats_pin_name(net: str, pin: Pin) -> bool:
 # Template labels on a connector pin that only name the header pin's function (Raspberry Pi 40-pin header etc.).
 _R6_STANDARD_LABEL = re.compile(
     r"\d{1,2}|GPIO_?\d*|IO_?\d+|[DA]\d{1,2}|P[A-K]?\d{1,3}|ID_S(?:[DC]L?|DA)|[TR]XD?\d?|SDA\d?|SCL\d?|SCLK|SCK|MOSI|MISO|CE\d|CS\d?"
-    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*")
+    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*"
+    r"|IOREF|AREF|N?RE?SE?T|RAW")  # Arduino shield-header template labels
 
 
 def _r6_documentation_label(net: str, pin: Pin) -> bool:
     label = re.sub(r"[\[\]*~{}]", "", net_label(net))
     atoms = [a for a in re.split(r"[./\s]+", label) if a]
     return label == pin.name.upper() or (bool(atoms) and all(_R6_STANDARD_LABEL.fullmatch(a) for a in atoms))
+
+
+# Headers drawn from a template that labels every pin: Arduino shield headers, Raspberry Pi GPIO headers,
+# dev-board sockets. Other connectors' supply pins (an ISP header's VCC, a board-to-board power input) stay checked.
+# KiCad's Arduino shield template names its 8-pin power header just "Power".
+_TEMPLATE_HEADER = re.compile(r"ARDUINO|SHIELD|RASPBERRY|(?<![A-Z])RPI|RASPI|PI_?HAT|(?<![A-Z])PI_?HEADER|GPIO|DEV.?KIT|DEV.?BOARD|"
+                              r"NUCLEO|(?<![A-Z])PICO(?![A-Z])|ESP32|XIAO|PRO.?MICRO|^POWER .*1X08")
 
 
 def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
@@ -1140,8 +1148,13 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
         # Keep label-scope diagnostics above, but an unpopulated part alone
         # does not make a useful single-pin warning. Keep every node in the
         # design so DNP metadata cannot hide findings about fitted parts.
-        if comp.dnp:
-            continue
+        if _not_built(comp):
+            continue  # unfitted, or a reference drawing kept off the board
+        if (design.kind[comp.reference] == "connector" and (is_supply_name(net) or _base_type(pin) == "power_in")
+                and _TEMPLATE_HEADER.search(f"{comp.value} {comp.footprint}".upper())):
+            continue  # a template header's supply pin the board does not use (Arduino shield +3V3/VIN, Pi 3V3)
+        if comp.reference.upper().startswith("K") and pin.name.upper() in {"NC", "NC1", "NC2"}:
+            continue  # the unused normally-closed contact of a relay used as normally-open
         quiet = design.kind[comp.reference] in {"connector", "testpoint", "mounting"}
         findings.append(Finding(
             "net.single_pin", Severity.INFO if quiet else Severity.WARNING,
