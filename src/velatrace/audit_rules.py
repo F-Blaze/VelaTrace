@@ -118,7 +118,9 @@ _NOT_SUPPLY_TOKEN = re.compile(
     # STM32WB/U5 SMPS switch node (VLXSMPS); half-bridge gate-drive outputs some symbols type power (TMC5160 HA1..LB2)
     r"V?LX\w*|[HL][ABC]\d|G[HL][ABC]?\d?|"
     # motor-driver current-mirror outputs (IPROPI) some symbols type power; AC mains inputs of an AC/DC module (AC/L)
-    r"IPROPI\d*|AC")
+    r"IPROPI\d*|AC|"
+    # bus and standby inputs a symbol types power_in (AD7747 SDA, TMC2209 STDBY)
+    r"SDA\d*|SCL\d*|N?STD?BY")
 _LED_VDD_PIN = re.compile(r"V?DD|VCC|V\+")
 # Op-amp offset-null/trim and compensation pins: left open when unused, per datasheets.
 _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
@@ -219,7 +221,14 @@ def _is_addressable(comp: Component) -> bool:
 # decoupling, pull-ups and reset parts are on that board, so they are modules, not bare ICs.
 _PLUGIN_BOARD = re.compile(r"DEV.?KIT|DEV.?BOARD|BLUE.?PILL|BLACK.?PILL|SUPER.?MINI|BREAKOUT|(?<![A-Z])GY-?\d{2,3}(?!\d)|"
                            r"(?<![A-Z])PICO(?:W|2W?|H|_?W)?(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS|D1.?MINI|"
-                           r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)|PRO.?MICRO|NICE.?NANO|BLE.?MICRO.?PRO|LOLIN")
+                           r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)|PRO.?MICRO|NICE.?NANO|BLE.?MICRO.?PRO|LOLIN|"
+                           r"MEGA.?2560.?PRO|WAVESHARE|S3.?ZERO|C3.?ZERO")
+# A breakout board drawn as a U part: six or fewer pins, a supply and a ground, and otherwise only header names
+# (I2C lines, an interrupt, ultrasonic TRIG/ECHO, a sensor's digital/analog out). Bare chips have more pins or
+# package pins (NC, ADDR, ALERT, WP ...) and sit on chip-package footprints.
+_BREAKOUT_SUPPLY = re.compile(r"VCC|VDD|VIN|V\+|\+?[35]V3?|3V3")
+_BREAKOUT_SIGNAL = re.compile(r"SDA|SCL|INT|TRIG|ECHO|[DA][O0]|DATA|SIG")
+_BREAKOUT_PIN = re.compile(r"GND|" + _BREAKOUT_SUPPLY.pattern + "|" + _BREAKOUT_SIGNAL.pattern)
 # A DC/DC module's pins: an input pair and an output pair named with signs (VIN+/VIN-, OUT+/-VO ...). Op-amps have
 # IN+/IN- but an unsigned OUT, so both pairs are required.
 _MODULE_IN_PIN = re.compile(r"[+-]?V?IN[+-]?")
@@ -237,6 +246,8 @@ def part_kind(comp: Component) -> str:
             or (not library.startswith("PACKAGE_")  # a chip package footprint is a chip, whatever the Value says
                 and _PLUGIN_BOARD.search(f"{comp.value} {comp.footprint.split(':', 1)[-1]}".upper()))):
         return "module"
+    if prefix == "C" and parse_value(comp.value, "capacitor"):
+        return "capacitor"  # a capacitor value on whatever footprint the designer reused (LED_SMD 0603 pads)
     if _is_addressable(comp):
         return "ic"
     if prefix == "LED" or library.startswith("LED") or (prefix == "D" and "LED" in text):
@@ -255,6 +266,10 @@ def part_kind(comp: Component) -> str:
                 return guess
         return "other"
     names = {re.sub(r"[_{}~]", "", pin.name.upper()) for pin in comp.pins}
+    if (kind == "ic" and 3 <= len(names) and len(comp.pins) <= 6 and not library.startswith("PACKAGE_")
+            and all(_BREAKOUT_PIN.fullmatch(n) for n in names) and "GND" in names
+            and any(_BREAKOUT_SUPPLY.fullmatch(n) for n in names) and any(_BREAKOUT_SIGNAL.fullmatch(n) for n in names)):
+        return "module"  # an SSD1306/MAX30102/HC-SR04 breakout: its regulator and capacitors are on the board
     if (kind == "ic" and len(comp.pins) <= 8 and any(_MODULE_OUT_PIN.fullmatch(n) for n in names)
             and any(_MODULE_IN_PIN.fullmatch(n) and ("+" in n or "-" in n) for n in names)):
         return "module"  # a buck/boost board placed as one part: its own input and output capacitors
@@ -500,7 +515,8 @@ MODULE_NEAR_MM = 12.0   # modules with built-in decoupling and regulators: the n
 _LOAD_SWITCH = re.compile(r"TPS259\d\d|TPS22\d{3}|MIC94\d{2,3}|SIP32\d{3}|E-?FUSE|LOAD.?SWITCH|"
                           r"LM66[12]00|MAX4020\d|IDEAL.?DIODE")   # ideal-diode switches behave the same way
 # Surge stoppers / overvoltage controllers: their datasheets keep capacitors off the raw input on purpose.
-_SURGE_STOPPER = re.compile(r"LTC436[0-9]|LTC4380|LT4363|MAX1690\d|TPS2660\d")
+# Surge stoppers and hot-swap controllers: the typical application keeps bulk capacitance off the input (inrush).
+_SURGE_STOPPER = re.compile(r"LTC436[0-9]|LTC4380|LT4363|MAX1690\d|TPS2660\d|LTC42(?:1[0-9]|2[0-2])")
 RAIL_NEAR_MM = 3.0  # "beside the pin" when judging whether a shared rail is well decoupled
 RAIL_BULK_F = Decimal("4.7e-6")
 
