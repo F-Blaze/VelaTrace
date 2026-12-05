@@ -17,7 +17,7 @@ The [feasibility report](feasibility.md), [UI guide](ui.md) and [routing boundar
 
 Deterministic, local and conservative: when the data cannot show a problem clearly, a check stays silent. Findings are grouped as **error** (likely defect), **warning** (risky or non-standard), **saving** (cost or time can be saved) and **info**. Each has evidence, a concrete fix and, where a small passive is added or removed, an illustrative per-board cost ($0.01 per passive, not a quote). Nothing is changed automatically.
 
-**Beta rules.** `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin` and `pin.input_floating` measured below 50% precision on held-out boards in the 2026-10 benchmark, and `connector.usbc_cc_missing` is not yet measured, so the audit shows them as Info notes regardless of the severity listed below (`BETA_RULES` in `audit_rules.py`). They return to their listed severity once a benchmark round proves them.
+**Beta rules.** `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and `connector.usbc_cc_missing` show as Info notes regardless of the severity listed below (`BETA_RULES` in `audit_rules.py`). On 327 fresh public boards (2026-12, blind rulings) they were right 50%, 33%, 51%, 37% and 4 of 5 times; the bar to leave beta is 80% with at least 20 findings. Method, numbers and the remaining false-positive causes: [benchmarks/beta-rules-2026-12.md](benchmarks/beta-rules-2026-12.md).
 
 | Rule | Severity | Fires when | Known false-positive risk |
 |---|---|---|---|
