@@ -187,6 +187,16 @@ def test_plugin_boards_are_modules_and_their_labels_are_documentation():
     assert [f for f in rules(design(pill, cap()), "net.single_pin") if "U2" in f.refs] == []
 
 
+def test_switch_node_and_gate_drive_pins_are_not_supplies():
+    chip = part("U1", "TMC5160", "Package_QFP:TQFP-48", ("1", "+24V", "VS", "power_in"), ("2", "GND", "GND", "power_in"),
+                ("3", "/HA1", "HA1", "power_in"), ("4", "/SMPSLX", "VLXSMPS", "power_in"),
+                ("5", "/X", "X", "input"), ("6", "/Y", "Y", "input"))
+    gate = part("R1", "10", "Resistor_SMD:R_0402", ("1", "/HA1"), ("2", "/G1"))
+    coil = part("L1", "2.2uH", "Inductor_SMD:L_0805", ("1", "/SMPSLX"), ("2", "/VFB"))
+    found = rules(design(chip, gate, coil, cap(a="+24V")), "decoupling.missing")
+    assert [f.nets for f in found] == []
+
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
