@@ -199,7 +199,7 @@ def is_supply_name(net: str) -> bool:
 
 def i2c_line(net: str) -> str | None:
     tokens = re.split(r"[^A-Z0-9]+", net_label(net))
-    if set(tokens) & ({"SPI"} | _SIGNAL_TOKENS):  # SPI_SCL is a clock, SDA_CTRL a switch control
+    if set(tokens) & ({"SPI", "I2S"} | _SIGNAL_TOKENS):  # SPI_SCL is a clock, I2S_SDA audio data, SDA_CTRL a switch control
         return None
     for line, pattern in _I2C.items():
         if any(pattern.fullmatch(token) for token in tokens):
@@ -246,6 +246,8 @@ def part_kind(comp: Component) -> str:
             if library.startswith(lib):
                 return guess
         return "other"
+    if kind == "resistor" and len({pin.number for pin in comp.pins if pin.number}) >= 4:
+        return "resistor_array"  # an R-prefixed array/network (R_Cat16-4, R_Array_Convex): several resistors
     return kind
 
 
@@ -899,11 +901,15 @@ def check_i2c_pullups(snapshot: DesignSnapshot) -> list[Finding]:
                 "the bus can never be pulled low.",
                 f"Change {comp.reference} to a pull-up value, e.g. 4.7 kΩ (100 kHz) or 2.2 kΩ (400 kHz)."))
         real = [row for row in pullups if row[2] != 0]
-        devices = sorted(ref for ref in design.refs_on(net) if design.kind[ref] == "ic")
+        # ESD/TVS arrays with a U reference sit on the bus but are not I2C devices.
+        devices = sorted(ref for ref in design.refs_on(net) if design.kind[ref] == "ic"
+                         and not _PROTECTION_VALUE.search(f"{design.parts[ref].value} {design.parts[ref].footprint}".upper()))
         built_in = _module_pullups(design, net)
         if built_in and real and all(ohms for _, _, ohms in real):
             findings += _combined_pullup(net, real, built_in)
         if not pullups and not built_in:
+            if not devices:
+                continue  # only protection parts and connectors on the line
             if _spi_bus(design, net):
                 continue  # SDA/SCL pins of an SPI display: no pull-ups needed
             if _jumpered_pullups(design, net):
