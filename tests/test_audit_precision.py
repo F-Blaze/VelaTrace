@@ -164,6 +164,17 @@ def test_floating_inputs_skip_trim_pins_esd_arrays_and_displays():
     assert [f.refs for f in rules(design(chip("OP07", "Package_SO:SOIC-8", "IN+")), "pin")] == [("U1",)]
 
 
+
+def test_floating_inputs_the_datasheet_allows_stay_quiet():
+    def chip(value, pin_name):
+        return part("U1", value, "Package_DFN_QFN:QFN-40", ("1", "+5V", "VCC", "power_in"),
+                    ("2", "GND", "GND", "power_in"), ("8", "unconnected-(U1-X-Pad8)", pin_name, "input"))
+    assert rules(design(chip("TPS70933DBVR", "EN")), "pin") == []  # internal 300 nA pull-up
+    assert rules(design(chip("DRV8316CT", "SLEW")), "pin") == []  # four-level pin, Hi-Z is a level
+    assert rules(design(chip("BQ76952PFB", "TS3")), "pin") == []
+    assert [f.refs for f in rules(design(chip("DRV8316CT", "nSLEEP")), "pin")] == [("U1",)]
+    assert [f.refs for f in rules(design(chip("TPS7A0233", "EN")), "pin")] == [("U1",)]
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):

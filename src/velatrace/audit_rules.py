@@ -131,6 +131,12 @@ _OPEN_OK_BY_PART = (
     (re.compile(r"CH34[01]"), {"CTS", "DSR", "RI", "DCD", "R232"}),
     # CP210x / FT23x USB-UART: unused modem-control inputs may be left open (internal pull-ups).
     (re.compile(r"CP210\d|FT23[012]"), {"CTS", "DSR", "RI", "DCD"}),
+    # TPS709 LDO: "EN is pulled high by a 300-nA current source; EN can be left floating to enable the device".
+    (re.compile(r"TPS709"), {"EN"}),
+    # DRV8316 hardware variants: MODE/GAIN/SLEW/OCP-SR are four-level inputs set by a resistor; Hi-Z is one level.
+    (re.compile(r"DRV8316"), {"MODE", "GAIN", "SLEW", "OCP", "SR"}),
+    # BQ76942/BQ76952 multifunction pins: unused, they stay disabled in the default configuration and may float.
+    (re.compile(r"BQ769[45]2"), {"TS3", "DCHG", "DDSG", "FUSE", "PCHG", "PDSG"}),
 )
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
