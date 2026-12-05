@@ -233,6 +233,28 @@ def test_unfitted_or_off_board_parts_and_optional_pins_do_not_float():
     assert rules(design(chip("LM386N-1", "GAIN")), "pin") == [] and rules(design(chip("NE555P", "CV")), "pin") == []
     assert [f.refs for f in rules(design(chip("74HC14", "A")), "pin")] == [("U1",)]
 
+
+def test_power_modules_unfitted_chips_and_unreadable_caps_are_not_judged():
+    from dataclasses import replace
+    from velatrace.audit_rules import part_kind
+    buck = part("U2", "LM2596_module", "Custom:BUCK_4PIN", ("1", "+12V", "IN+"), ("2", "GND", "IN-"),
+                ("3", "+5V", "OUT+"), ("4", "GND", "OUT-"))
+    opamp = part("U3", "LM321", "Package_TO_SOT_SMD:SOT-23-5", ("1", "/O", "OUT"), ("3", "/A", "IN+"), ("4", "/B", "IN-"),
+                 ("5", "+5V", "V+"), ("2", "GND", "V-"))
+    assert part_kind(buck) == "module" and part_kind(opamp) == "ic"
+    hlk = part("U4", "HLK-PM03", "Custom:HLK", ("1", "/L", "AC/L", "power_in"), ("2", "/N", "AC/N", "power_in"),
+               ("3", "GND", "-Vo", "power_out"), ("4", "+3V3", "+Vo", "power_out"))
+    assert [f for f in rules(design(hlk, cap(a="+3V3")), "decoupling.missing") if "/L" in f.nets] == []
+    mcu = part("U1", "STM32F405RGT6", "Package_QFP:LQFP-64", ("1", "+3V3", "VDD", "power_in"),
+               ("2", "GND", "VSS", "power_in"), ("13", "/VA", "VDDA", "power_in"), ("3", "/X", "PA0", "bidirectional"))
+    placeholder = part("C9", "C_1UF_0603", "Capacitor_SMD:C_0603", ("1", "/VA"), ("2", "GND"))
+    assert [f.title for f in rules(design(mcu, placeholder, cap()), "decoupling.missing") if "VDDA" in f.title] == []
+    chip = part("U5", "74HC14", "Package_SO:SOIC-14", ("14", "+5V", "VCC", "power_in"), ("7", "GND", "GND", "power_in"),
+                ("1", "/A", "A", "input"), ("2", "/Y", "Y", "output"))
+    feed = part("J1", "Conn_01x02", "Connector_PinHeader_2.54mm:PinHeader_1x02", ("1", "+5V"), ("2", "GND"))
+    assert rules(design(replace(chip, dnp=True), feed), "decoupling.missing") == []
+    assert [f.refs for f in rules(design(chip, feed), "decoupling.missing")] == [("U5",)]
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
