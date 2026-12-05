@@ -269,6 +269,22 @@ def test_shield_templates_header_supplies_relay_nc_and_drawings_are_not_dangling
                       ("19", "+15V_IN"), ("20", "GND"))  # a plain header: its unused supply input is still reported
     assert [f.nets for f in rules(design(board_link, load, cap(a="+5V")), "net.single_pin")] == [("+15V_IN",)]
 
+
+def test_breakouts_mistyped_bus_pins_and_caps_on_led_pads():
+    from velatrace.audit_rules import part_kind
+    oled = part("U2", "SSD1306", "spo2:SSD1306", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                ("3", "/SDA", "SDA"), ("4", "/SCL", "SCL"))
+    sonar = part("U3", "HC-SR04", "", ("1", "+5V", "VCC"), ("2", "/T", "TRIG"), ("3", "/E", "ECHO"), ("4", "GND", "GND"))
+    ldo = part("U4", "AMS1117-3.3", "MyLib:SOT223", ("1", "GND", "GND"), ("2", "+3V3", "VOUT"), ("3", "+5V", "VIN"))
+    chip = part("U5", "SSD1306", "Package_DFN_QFN:QFN-24", ("1", "+3V3", "VDD"), ("2", "GND", "VSS"),
+                ("3", "/SDA", "SDA"), ("4", "/SCL", "SCL"))
+    assert [part_kind(c) for c in (oled, sonar, ldo, chip)] == ["module", "module", "ic", "ic"]
+    assert part_kind(part("C12", "470n", "LED_SMD:LED_0603_1608Metric", ("1", "+3V3"), ("2", "GND"))) == "capacitor"
+    adc = part("IC1", "AD7747", "Package_SO:TSSOP-16", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
+               ("16", "/SDA", "SDA", "power_in"), ("15", "/SCL", "SCL", "input"))
+    pull = part("R9", "4.7k", "Resistor_SMD:R_0402", ("1", "/SDA"), ("2", "+3V3"))
+    assert [f.nets for f in rules(design(adc, pull, cap()), "decoupling.missing")] == []
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
