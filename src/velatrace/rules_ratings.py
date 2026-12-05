@@ -849,7 +849,8 @@ def _vdda_small(design: _Design) -> list[Finding]:
     findings = []
     for ic in design.of_kind("ic"):
         pin = next((p for p in ic.pins if re.fullmatch(r"VDDA(?:/VREF\+)?|VREF\+/VDDA", _name(p)) and p.net), None)
-        if ic.dnp or pin is None or not re.search(r"(?i)STM32", ic.value) or pin.net in design.grounds:
+        if (ic.dnp or pin is None or not re.search(r"(?i)STM32", ic.value) or pin.net in design.grounds
+                or pin.net.startswith("unconnected-(")):  # a symbol left unwired (not placed on the board)
             continue
         total, to_return = Decimal(0), False
         for comp, _ in design.nodes.get(pin.net, ()):
