@@ -141,6 +141,8 @@ _OPEN_OK_BY_PART = (
     (re.compile(r"BQ769[45]2"), {"TS3", "DCHG", "DDSG", "FUSE", "PCHG", "PDSG"}),
     # Reset inputs with an internal pull-up (STM32 NRST ~40 kOhm, RP2040/RP2350 RUN, SX126x NRESET): open = running.
     (re.compile(r"STM32"), {"NRST"}), (re.compile(r"RP2040|RP2350"), {"RUN"}), (re.compile(r"SX126\d"), {"NRESET"}),
+    # LM386 GAIN pins open = the datasheet's default gain of 20; 555 CONTROL/CV only takes an optional 10 nF.
+    (re.compile(r"LM386"), {"GAIN"}), (re.compile(r"(?<!\d)[NS]?E?555|LM555|TLC555|ICM7555|7555"), {"CV", "CONT", "CTRL", "CONTROL"}),
 )
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
@@ -1359,6 +1361,11 @@ def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Findi
     return findings
 
 
+def _not_built(comp: Component) -> bool:
+    """Unfitted (DNP) or kept off the PCB (exclude_from_board): the symbol is not a part on the built board."""
+    return comp.dnp or "exclude_from_board" in comp.fields
+
+
 def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
     """IC input pins (schematic pin type) left unconnected without a no-connect flag."""
     design = _Design(snapshot)
@@ -1366,8 +1373,9 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
                 for found in _esp32c3_straps_open(design, chip)]
     for ic in design.of_kind("ic"):
         text = f"{ic.value} {ic.footprint}".upper()
-        # TVS/ESD arrays and LED displays: unused channels/segments may stay open.
-        if _PROTECTION_VALUE.search(text) or _LED_PART.search(text):
+        # TVS/ESD arrays and LED displays: unused channels/segments may stay open. An unfitted (DNP) part or a
+        # symbol kept off the board (block diagrams, reference drawings) has no pins on the built board to float.
+        if _PROTECTION_VALUE.search(text) or _LED_PART.search(text) or _not_built(ic):
             continue
         family = f"{ic.value} {mpn_of(ic) or ''}".upper()
         open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(family) for name in names}
