@@ -1,0 +1,87 @@
+# Beta rules on held-out boards (2026-12)
+
+Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
+`connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
+the rules were not tuned on, with at least 20 ruled findings**. Result: **none passes; all five stay beta.**
+
+## Method
+
+- **Boards.** Public KiCad 6+ projects from GitHub search (pushed 2025-03 to 2026-11, not forks), shuffled with a
+  fixed seed, one project per owner, excluding every repository and owner used in earlier benchmark rounds.
+  Only KiCad text files were cloned; netlists were exported with `kicad-cli` 10.0.6 under a throwaway
+  `KICAD_CONFIG_HOME`. Projects with fewer than 8 parts or no KiCad 6+ root schematic were skipped.
+- **Two rounds, each held out from the fixes it measures.**
+  - Round A: 300 boards. Measures the first set of fixes (escape-label sheets [dropped, see below], datasheet-allowed floating
+    inputs, dev-board decoupling), which were found on the older seen boards only.
+  - Round B: 327 different boards. Measures the second set of fixes, which were found by studying round A's
+    rulings. Round A is therefore tuning data for round B's code and is not reused for its numbers.
+- **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
+  them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
+  five rules was ruled once.
+- **Rulings.** Every finding was ruled (no sampling) by blind Claude Opus reviewers, ten batches of about 30
+  findings per round, grouped by board. Reviewers saw the finding text, the board's netlist and schematic files,
+  and their datasheet knowledge; they did not see which code version produced a finding or any other ruling.
+  Verdicts: `real` (a problem the designer would want to know about), `acceptable` (true but fine or intended),
+  `wrong` (the claim is false), `unsure`.
+- **Precision** = real / (real + acceptable + wrong). The 95% interval is Wilson's. "Board-weighted" averages
+  each board's precision so that one board with many findings counts once. Findings are counted the way the
+  tool reports them, so an I2C bus missing both pull-ups is two findings.
+
+## Results
+
+Code before = `106aa83`; round A after = `5aed7f1` (first fixes); round B after = `13d21c6` (both sets).
+
+| Rule | Round A after: real / ruled | Round B before | Round B after: real / ruled (boards) | 95% CI | Board-weighted |
+|---|---|---|---|---|---|
+| `decoupling.missing` | 45 / 82 = 55% | 37 / 81 = 46% | 37 / 74 = **50%** (45) | 39-61% | 61% |
+| `i2c.pullup.missing` | 10 / 34 = 29% (2 unsure) | 6 / 18 = 33% | 6 / 18 = **33%** (9) | 16-56% | 30% |
+| `net.single_pin` | 70 / 93 = 75% | 52 / 105 = 50% | 50 / 98 = **51%** (34) | 41-61% | 50% |
+| `pin.input_floating` | 56 / 66 = 85% | 26 / 70 = 37% | 25 / 67 = **37%** (32) (1 unsure) | 27-49% | 48% |
+| `connector.usbc_cc_missing` | 4 / 5 | 4 / 5 | 4 / 5 (5) | - | - |
+
+One round-B finding (an `i2c.pullup.missing` one) came back without a ruling and is left out.
+`connector.usbc_cc_missing` did not change between versions, so both rounds can be pooled: 8 / 10 = 80%, 95% CI
+49-94%. That is too few findings for the bar.
+
+`pin.input_floating` fell from 85% in round A to 37% in round B. In round A one board held 24 of its 66
+findings, all real; in round B one board held 19, all acceptable (unfitted LEDs). Single rounds of about 300 boards are not
+stable for these rules, so the result is read as "below the bar", not as a precise rate.
+
+What the round-B fixes changed on round B: 13 acceptable findings removed and 3 real ones lost (an nRF24
+breakout's mislabelled SPI clock, which counts as documentation now that the breakout is a module, and an
+expander interrupt label inside a group of six dangling labels).
+
+**Dropped after measuring.** Both "after" columns include a first-round change that stopped reporting parts
+with six or more dangling labels (on the seen boards all three such groups had been ruled acceptable). On the
+held-out boards it removed 8 real groups (round A 7: label sheets whose MCU side was never wired, round B 1)
+against about 9 acceptable ones, so it was taken out before submitting; those parts are reported as one
+grouped note again. Recounted from the same rulings without it, `net.single_pin` is 77 / 105 = 73% on round A
+(the before code) and 51 / 101 = 50% on round B; still far below the bar.
+
+## Why each rule stays beta (round B rulings)
+
+- `decoupling.missing` (24 acceptable, 13 wrong): plug-in boards the new module patterns do not name (ProMicro,
+  BLE Micro Pro, LOLIN D32, LM2596/MT3608 buck modules, HLK-PM03 mains module, an OLED module); pins a symbol
+  types `power_in` that are not supplies (DDR3 address pins of an Allwinner A13, PMIC switch nodes named L1-L3,
+  motor-driver IPROPI current-sense outputs, an LCD contrast pin, module VDD_EXT/AVDD outputs); and placeholder or
+  library-style capacitor values the STM32 VDDA check cannot read ('C', 'C_1UF_0603').
+- `i2c.pullup.missing` (12 acceptable): the bus leaves through a cable or header to a sensor breakout or another
+  board that carries the pull-ups, often stated only in a sheet note. Reviewers rule the same shape real on
+  other boards, so the netlist alone does not separate them.
+- `net.single_pin` (44 acceptable, 4 wrong): Arduino-shield and Pi-header template labels on connector pins,
+  pin-name labels on every pin of an MCU or module, unused relay NC contacts, hierarchical sheets exported on
+  their own, and reference drawings marked `exclude_from_board`. The 4 wrong rulings come from netlists
+  exported from a root sheet that leaves other sheets of the project out (a benchmark artefact).
+- `pin.input_floating` (37 acceptable, 5 wrong): 19 come from one board whose daisy-chained addressable LEDs
+  are all DNP; the rule does not skip unfitted parts, which is a plain bug to fix next. The rest are inputs
+  that datasheets allow open (LM386 GAIN, 555 CV, TPS61088 MODE, XU316 TRST_N), unused module functions, symbols
+  placed on mechanical footprints, and AC-coupled amplifier inputs read as open (wrong).
+
+## Next steps
+
+Skip DNP and `exclude_from_board` parts in `pin.input_floating`; read `C_1UF_0603`-style and placeholder values
+in the VDDA check; widen the plug-in board names (ProMicro, LOLIN, buck/boost modules, HLK mains modules). Each
+needs a fresh held-out round of its own before any of these rules can leave beta; two rounds of about 300
+boards also showed that one round alone can swing by tens of points for these rules.
+
+Bench files: `VelaTrace-bench/fresh15/` (manifests, worklists, blind batches, rulings, `tools/score.py`).
