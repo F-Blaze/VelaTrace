@@ -220,6 +220,19 @@ def test_i2c_pullup_in_a_resistor_array_i2s_lines_and_tvs_parts():
     assert rules(design(tvs, plug, cap()), "i2c.pullup.missing") == []
 
 
+
+def test_unfitted_or_off_board_parts_and_optional_pins_do_not_float():
+    def chip(value, pin_name, **kw):
+        c = part("U1", value, "Package_SO:SOIC-8", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                 ("3", "unconnected-(U1-X-Pad3)", pin_name, "input"), **kw)
+        return c
+    from dataclasses import replace
+    dnp = replace(chip("74HC14", "A"), dnp=True)
+    drawing = chip("74HC14", "A", fields={"exclude_from_board": "yes"})
+    assert rules(design(dnp), "pin") == [] and rules(design(drawing), "pin") == []
+    assert rules(design(chip("LM386N-1", "GAIN")), "pin") == [] and rules(design(chip("NE555P", "CV")), "pin") == []
+    assert [f.refs for f in rules(design(chip("74HC14", "A")), "pin")] == [("U1",)]
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
