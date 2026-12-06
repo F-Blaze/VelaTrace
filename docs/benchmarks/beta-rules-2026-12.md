@@ -2,9 +2,9 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result after four held-out rounds: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves beta;
-the other four stay beta.** Round C, the last round that measured all five, gave `net.single_pin` 68%,
-`pin.input_floating` 63%, `i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1.
+the rules were not tuned on, with at least 20 ruled findings**. Result after five held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
+beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% and `net.single_pin` 65% (round E),
+`i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1 (round C).
 
 ## Method
 
@@ -22,6 +22,8 @@ the other four stay beta.** Round C, the last round that measured all five, gave
     longer exported on its own (the cause of round B's 4 `wrong` net.single_pin rulings).
   - Round D: 360 more boards (no owner shared with A-C). Measures a fourth set of `decoupling.missing` fixes found
     from round C's rulings; only `decoupling.missing` findings were ruled.
+  - Round E: the same 360 round-D boards, whose `net.single_pin` and `pin.input_floating` findings had not been
+    ruled or looked at. Measures fixes to those two rules found from round C's rulings.
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -99,6 +101,23 @@ more than 20 findings, so `decoupling.missing` leaves `BETA_RULES`; it stays an 
 Two cautions: the 95% lower bound is below 80%, and the code before any fix already scored 79% on these boards
 (round C's before score was 68%), so this round was easier than C. The remaining false positives are modules
 and breakouts that still read as ICs, and symbols that type signal pins as power.
+
+## Round E: net.single_pin and pin.input_floating
+
+Code before = `106aa83`; after = `26a01a2` (round D's code plus Morpho/LaunchPad template headers and more
+datasheet-allowed open inputs: ULN2003/TBD627xx, CP2102N RSTb, ESP32 SENSOR_VP/VN, RTL8201 TXD2/3, BTS7960 IS).
+216 findings on 74 boards, all ruled.
+
+| Rule | Before: real / ruled | After: real / ruled (boards) | 95% CI | Other views |
+|---|---|---|---|---|
+| `net.single_pin` | 74 / 150 = 49% | 73 / 112 = **65%** (36) | 56-73% | 57% without the board holding 21 findings |
+| `pin.input_floating` | 34 / 65 = 52% | 32 / 46 = **70%** (30) | 55-81% | board-weighted 77%; 82% without the largest board |
+
+Neither reaches 80%, so both stay beta. One reviewer marked four `pin.input_floating` rulings (open EN pins on
+MPM3833C regulators) acceptable on design intent without a datasheet fact; counted as real they give 36 / 46 =
+78%, still below the bar. Two broader `net.single_pin` changes (labels naming a pin's alternate function,
+underscore-split template labels) were dropped before measuring because they hid real unconnected nets on
+rounds A and B.
 
 ## Remaining causes seen in round B
 
