@@ -1131,7 +1131,8 @@ def _r6_documentation_label(net: str, pin: Pin) -> bool:
 # dev-board sockets. Other connectors' supply pins (an ISP header's VCC, a board-to-board power input) stay checked.
 # KiCad's Arduino shield template names its 8-pin power header just "Power".
 _TEMPLATE_HEADER = re.compile(r"ARDUINO|SHIELD|RASPBERRY|(?<![A-Z])RPI|RASPI|PI_?HAT|(?<![A-Z])PI_?HEADER|GPIO|DEV.?KIT|DEV.?BOARD|"
-                              r"NUCLEO|(?<![A-Z])PICO(?![A-Z])|ESP32|XIAO|PRO.?MICRO|^POWER .*1X08")
+                              r"NUCLEO|MORPHO|LAUNCHPAD|BOOSTERPACK|(?<![A-Z])TIVA|(?<![A-Z])PICO(?![A-Z])|ESP32|XIAO|"
+                              r"PRO.?MICRO|^POWER .*1X08")
 
 
 def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
@@ -1177,7 +1178,8 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
         if _not_built(comp):
             continue  # unfitted, or a reference drawing kept off the board
         if (design.kind[comp.reference] == "connector" and (is_supply_name(net) or _base_type(pin) == "power_in")
-                and _TEMPLATE_HEADER.search(f"{comp.value} {comp.footprint}".upper())):
+                and (_TEMPLATE_HEADER.search(f"{comp.value} {comp.footprint}".upper())
+                     or _TEMPLATE_HEADER.search(comp.reference.upper()))):  # a LaunchPad header named TIVA13
             continue  # a template header's supply pin the board does not use (Arduino shield +3V3/VIN, Pi 3V3)
         if comp.reference.upper().startswith("K") and pin.name.upper() in {"NC", "NC1", "NC2"}:
             continue  # the unused normally-closed contact of a relay used as normally-open

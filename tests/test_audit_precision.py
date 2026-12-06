@@ -295,6 +295,15 @@ def test_more_inputs_the_datasheet_allows_open():
         assert rules(design(chip(value, name)), "pin") == [], value
     assert [f.refs for f in rules(design(chip("ULN2003A", "COM")), "pin")] == [("U1",)]
 
+
+def test_morpho_and_launchpad_headers_are_templates():
+    morpho = part("J1", "CN10", "Footprints:morphoPinSocket_2x19", ("1", "+5V"), ("2", "VDDA"), ("3", "GND"))
+    tiva = part("TIVA13", "Conn_02x10_Top_Bottom", "Connector_PinSocket_2.54mm:PinSocket_2x10", ("11", "+VBUS"), ("2", "GND"))
+    load = part("U1", "MCU", "Package_QFP:LQFP-32", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"))
+    assert rules(design(morpho, tiva, load, cap()), "net.single_pin") == []
+    plain = part("J1", "Conn_01x04", "Connector_PinHeader_2.54mm:PinHeader_1x04", ("1", "+12V_IN"), ("2", "GND"))
+    assert [f.nets for f in rules(design(plain, load, cap()), "net.single_pin")] == [("+12V_IN",)]
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
