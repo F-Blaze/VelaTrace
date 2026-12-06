@@ -157,6 +157,11 @@ _OPEN_OK_BY_PART = (
     (re.compile(r"RTL8201"), {"TXD2", "TXD3"}),
     # BTS7960/BTN79xx half-bridge (and IBT-2 boards built on it): IS is the current-sense output, often typed input.
     (re.compile(r"BTS79\d\d|BTN79\d\d|IBT-?2"), {"IS"}),
+    # DRV8833: every logic input but nSLEEP has a 150 kOhm pull-down (an unused bridge coasts). BQ24072/4: ITERM and
+    # TMR left open select the default termination current and timers. ATmega48-328 ADC6/ADC7 (TQFP/QFN) are
+    # analog-only, with no digital input buffer to float.
+    (re.compile(r"DRV8833"), {"AIN1", "AIN2", "BIN1", "BIN2"}), (re.compile(r"BQ2407[24]"), {"ITERM", "TMR"}),
+    (re.compile(r"ATMEGA(?:48|88|168|328)"), {"ADC6", "ADC7"}),
 )
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they

@@ -291,7 +291,8 @@ def test_more_inputs_the_datasheet_allows_open():
         return part("U1", value, "Package_SO:SOIC-16", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
                     ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
     for value, name in (("ULN2003A", "I5"), ("CP2102N-A02", "~{RSTb}"), ("ESP32-WROOM-32E", "SENSOR_VP"),
-                        ("RTL8201F", "TXD2"), ("BTS7960", "L_IS")):
+                        ("RTL8201F", "TXD2"), ("BTS7960", "L_IS"), ("DRV8833PWPR", "BIN1"), ("BQ24074RGTR", "TMR"),
+                        ("ATmega328P-AU", "ADC6")):
         assert rules(design(chip(value, name)), "pin") == [], value
     assert [f.refs for f in rules(design(chip("ULN2003A", "COM")), "pin")] == [("U1",)]
 
