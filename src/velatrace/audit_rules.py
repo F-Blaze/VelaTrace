@@ -127,7 +127,8 @@ _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
 # Input-typed pins that may stay open: debug pins with internal pulls, and flag outputs
 # (data-ready/interrupt) that some symbols type as input.
 _OPEN_OK_PIN = {"SWCLK", "SWDIO", "SWO", "SWDCK", "TCK", "TMS", "TDI", "TDO", "DRDY", "RDY", "INT", "INT1",
-                "INT2", "IRQ", "ALERT"}
+                "INT2", "IRQ", "ALERT",
+                "NC", "DNC"}  # no-connect pins a symbol types as inputs (HMC5883L NC, SDRAM NC, 27C010 pin 30)
 # Input pins that may float on a part family (matched on value + MPN), with the datasheet reason.
 # Only the listed pins: any other open input of the same part is still reported.
 _OPEN_OK_BY_PART = (
@@ -162,6 +163,10 @@ _OPEN_OK_BY_PART = (
     # analog-only, with no digital input buffer to float.
     (re.compile(r"DRV8833"), {"AIN1", "AIN2", "BIN1", "BIN2"}), (re.compile(r"BQ2407[24]"), {"ITERM", "TMR"}),
     (re.compile(r"ATMEGA(?:48|88|168|328)"), {"ADC6", "ADC7"}),
+    # MCP2515 TXnRTS have internal pull-ups; SHT3x nRESET has one and Sensirion says leave it floating if unused;
+    # SPX3819 BYP is an optional noise-bypass capacitor pin.
+    (re.compile(r"MCP2515"), {"TX0RTS", "TX1RTS", "TX2RTS"}), (re.compile(r"SHT3\d"), {"RESET", "NRESET"}),
+    (re.compile(r"SPX3819"), {"BYP"}),
 )
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
@@ -1260,6 +1265,8 @@ def _open_net(design: _Design, ic: Component, pin: Pin) -> bool:
     or capacitor): unfitted, the pin is open in the default build. DNP headers and test points
     alone are optional access points to a pin that is meant to be left open."""
     others = [comp for comp, other_pin in design.nodes.get(pin.net, ()) if not (comp is ic and other_pin is pin)]
+    if any(design.kind[comp.reference] == "jumper" for comp in others):
+        return False  # a solder jumper the user bridges to finish the link (snap-off LED columns, options)
     return not others or (all(comp.dnp or _IN4_UNFITTED.search(comp.value) for comp in others)
                           and any(design.kind[comp.reference] not in {"connector", "testpoint"} for comp in others))
 
@@ -1443,7 +1450,9 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         if _PROTECTION_VALUE.search(text) or _LED_PART.search(text) or _not_built(ic):
             continue
         family = f"{ic.value} {mpn_of(ic) or ''}".upper()
-        open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(family) for name in names}
+        # The part number may be only in the footprint name (Value "~", footprint "ICM7555-PDIP").
+        part_text = f"{family} {ic.footprint.split(':', 1)[-1].upper()}"
+        open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(part_text) for name in names}
         # An op-amp's unused section: a no-connect flag does not make its inputs safe to float (they pick up
         # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
         opamp = bool(_OPAMP_PART.search(family))

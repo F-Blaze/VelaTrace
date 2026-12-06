@@ -313,6 +313,23 @@ def test_port_pin_echo_and_mounting_hole_nets():
     found = rules(design(mcu, hole, cap()), "net.single_pin")
     assert [f.nets for f in found] == [("/WIRED",)]  # a label that is not the pin's own name is still reported
 
+
+def test_nc_pins_ttl_parts_solder_jumpers_and_footprint_part_numbers():
+    def chip(value, pin_name, footprint="Package_SO:SOIC-16"):
+        return part("U1", value, footprint, ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                    ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
+    for value, name in (("HMC5883L", "NC"), ("MCP2515", "~{TX0RTS}"),
+                        ("SHT30-DIS", "~{RESET}"), ("SPX3819M5-L-3-3", "BYP")):
+        assert rules(design(chip(value, name)), "pin") == [], value
+    assert rules(design(chip("~", "CV", "555_Badge:ICM7555-PDIP")), "pin") == []
+    assert [f.refs for f in rules(design(chip("74LS573", "LE")), "pin")] == [("U1",)]  # TTL controls still checked
+    led = part("D2", "WS2812B", "LED_SMD:LED_WS2812B_PLCC4", ("1", "+5V", "VDD", "power_in"), ("3", "GND", "VSS", "power_in"),
+               ("4", "/DIN2", "DIN", "input"), ("2", "/DOUT2", "DOUT", "output"))
+    from dataclasses import replace
+    bridge = replace(part("JP4", "SolderJumper_2_Open", "Jumper:SolderJumper-2_P1.3mm_Open_Pad1.0x1.5mm",
+                          ("1", "/DIN2"), ("2", "/D1OUT")), dnp=True)
+    assert rules(design(led, bridge, cap(a="+5V")), "pin") == []
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
