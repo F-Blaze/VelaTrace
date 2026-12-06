@@ -2,8 +2,8 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result after six held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
-beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% (rounds E and F), `net.single_pin` 65% (round E),
+the rules were not tuned on, with at least 20 ruled findings**. Result after seven held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
+beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% (rounds E and F), `net.single_pin` 57% (round G; 65% in round E),
 `i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1 (round C).
 
 ## Method
@@ -26,6 +26,8 @@ beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% (roun
     ruled or looked at. Measures fixes to those two rules found from round C's rulings.
   - Round F: 360 more boards from an earlier search window (pushed 2023-06 to 2025-02, no owner shared with any
     earlier round). Measures `pin.input_floating` fixes found from round E's rulings; only its findings were ruled.
+  - Round G: round F's 360 boards again, for `net.single_pin`, whose findings there had not been ruled. Measures
+    `net.single_pin` fixes found from round E's rulings.
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -136,6 +138,23 @@ ADC6/ADC7, each checked against the datasheet). 100 findings on 65 boards, all r
 The fixes removed 16 acceptable findings and no real one, but the rule stays at 70%, as in round E: the remaining
 acceptable findings are spread over many part-specific datasheet allowances (internal pull-ups and pull-downs,
 optional functions) that a netlist cannot show, so `pin.input_floating` stays beta.
+
+## Round G: net.single_pin
+
+Code before = `106aa83`; after = `ad09aaa` (round F's code plus labels repeating a whole port-style pin name and
+mounting-hole nets). 188 findings on 55 boards, all ruled.
+
+| | Before: real / ruled | After: real / ruled | After, 95% CI |
+|---|---|---|---|
+| All boards | 97 / 187 = 52% | 97 / 170 = **57%** | 50-64% |
+| Without a board whose repository lacks a sub-sheet file (its netlist drops 48 sheets: 23 `wrong`) | 97 / 164 = 59% | 97 / 147 = 66% | 58-73% |
+| Also without the board holding 36 findings (all real) | 61 / 128 = 48% | 61 / 111 = 55% | 46-64% |
+
+The fixes removed 17 acceptable findings and no real one; the rule stays beta. Across rounds C, E and G it sits
+at 55-68%: most remaining acceptable findings are labels a designer left on a spare pin on purpose, which a
+netlist cannot tell from a forgotten connection without reading the sheet notes. Two further changes were tried
+and dropped because they hid real findings or contradicted a tested design rule (splitting pin names at
+underscores; treating every label on a Pi/Arduino header as documentation).
 
 ## Remaining causes seen in round B
 
