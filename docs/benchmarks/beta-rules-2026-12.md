@@ -2,8 +2,8 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result after five held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
-beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% and `net.single_pin` 65% (round E),
+the rules were not tuned on, with at least 20 ruled findings**. Result after six held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
+beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% (rounds E and F), `net.single_pin` 65% (round E),
 `i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1 (round C).
 
 ## Method
@@ -24,6 +24,8 @@ beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% and `
     from round C's rulings; only `decoupling.missing` findings were ruled.
   - Round E: the same 360 round-D boards, whose `net.single_pin` and `pin.input_floating` findings had not been
     ruled or looked at. Measures fixes to those two rules found from round C's rulings.
+  - Round F: 360 more boards from an earlier search window (pushed 2023-06 to 2025-02, no owner shared with any
+    earlier round). Measures `pin.input_floating` fixes found from round E's rulings; only its findings were ruled.
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -118,6 +120,22 @@ MPM3833C regulators) acceptable on design intent without a datasheet fact; count
 78%, still below the bar. Two broader `net.single_pin` changes (labels naming a pin's alternate function,
 underscore-split template labels) were dropped before measuring because they hid real unconnected nets on
 rounds A and B.
+
+## Round F: pin.input_floating
+
+Code before = `106aa83`; after = `e4d500f` (round E's code plus DRV8833 inputs, BQ24072/4 ITERM/TMR and ATmega48-328
+ADC6/ADC7, each checked against the datasheet). 100 findings on 65 boards, all ruled.
+
+| | Real / ruled | Precision | 95% CI |
+|---|---|---|---|
+| Before any fix | 57 / 97 | 59% | 49-68% |
+| **After** | **57 / 81** | **70%** | 60-79% |
+| After, board-weighted (51 boards) | - | 70% | - |
+| After, without the board holding 21 findings | 40 / 60 | 67% | 54-77% |
+
+The fixes removed 16 acceptable findings and no real one, but the rule stays at 70%, as in round E: the remaining
+acceptable findings are spread over many part-specific datasheet allowances (internal pull-ups and pull-downs,
+optional functions) that a netlist cannot show, so `pin.input_floating` stays beta.
 
 ## Remaining causes seen in round B
 
