@@ -2,8 +2,8 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result after seven held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
-beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% (rounds E and F), `net.single_pin` 57% (round G; 65% in round E),
+the rules were not tuned on, with at least 20 ruled findings**. Result after eight held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
+beta; the other four stay beta.** Latest numbers: `pin.input_floating` 67-70% (rounds E, F and H), `net.single_pin` 57% (round G; 65% in round E),
 `i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1 (round C).
 
 ## Method
@@ -28,6 +28,8 @@ beta; the other four stay beta.** Latest numbers: `pin.input_floating` 70% (roun
     earlier round). Measures `pin.input_floating` fixes found from round E's rulings; only its findings were ruled.
   - Round G: round F's 360 boards again, for `net.single_pin`, whose findings there had not been ruled. Measures
     `net.single_pin` fixes found from round E's rulings.
+  - Round H: 347 more boards from a third search window (pushed 2022-01 to 2023-05, no owner shared with any
+    earlier round). Measures `pin.input_floating` fixes found from round F's rulings; only its findings were ruled.
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -155,6 +157,22 @@ at 55-68%: most remaining acceptable findings are labels a designer left on a sp
 netlist cannot tell from a forgotten connection without reading the sheet notes. Two further changes were tried
 and dropped because they hid real findings or contradicted a tested design rule (splitting pin names at
 underscores; treating every label on a Pi/Arduino header as documentation).
+
+## Round H: pin.input_floating
+
+Code before = `106aa83`; after = `a413e02` (round G's code plus NC/DNC pins typed input, inputs that reach a solder
+jumper, part numbers found only in the footprint name, MCP2515 TXnRTS, SHT3x nRESET, SPX3819 BYP). 80 findings on
+53 boards, all ruled.
+
+| | Real / ruled | Precision | 95% CI |
+|---|---|---|---|
+| Before any fix | 41 / 79 | 52% | 41-63% |
+| **After** | **41 / 61** | **67%** | 55-78% |
+| After, board-weighted (39 boards) | - | 72% | - |
+
+The fixes removed 17 acceptable and 2 wrong findings and no real one. Three independent rounds (E, F, H) now put
+`pin.input_floating` at 67-70%; it stays beta. A blanket skip for bipolar TTL parts was tried on round F's data and
+dropped because it hid unconnected 74LS573/245 enables.
 
 ## Remaining causes seen in round B
 
