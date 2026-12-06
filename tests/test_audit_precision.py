@@ -285,6 +285,16 @@ def test_breakouts_mistyped_bus_pins_and_caps_on_led_pads():
     pull = part("R9", "4.7k", "Resistor_SMD:R_0402", ("1", "/SDA"), ("2", "+3V3"))
     assert [f.nets for f in rules(design(adc, pull, cap()), "decoupling.missing")] == []
 
+
+def test_more_inputs_the_datasheet_allows_open():
+    def chip(value, pin_name):
+        return part("U1", value, "Package_SO:SOIC-16", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                    ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
+    for value, name in (("ULN2003A", "I5"), ("CP2102N-A02", "~{RSTb}"), ("ESP32-WROOM-32E", "SENSOR_VP"),
+                        ("RTL8201F", "TXD2"), ("BTS7960", "L_IS")):
+        assert rules(design(chip(value, name)), "pin") == [], value
+    assert [f.refs for f in rules(design(chip("ULN2003A", "COM")), "pin")] == [("U1",)]
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
