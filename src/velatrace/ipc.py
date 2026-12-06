@@ -2,6 +2,7 @@
 
 All board mutations belong to the separately reviewed write-safety boundary.
 """
+from dataclasses import replace
 import math
 from pathlib import Path
 from typing import Any
@@ -111,6 +112,11 @@ class KiCadReader:
                 routed = read_copper_ipc(board)
             except Exception as exc:
                 warnings.append(f"{COPPER_UNREAD} {str(exc) or type(exc).__name__}")
+        if routed is not None and routed.pin_names:
+            # IPC pads carry no pin names; the board text does (pinfunction), and the heavy checks use them
+            # (USB D+/D- pins, clock pins) when net names say nothing.
+            components = [replace(comp, pins=tuple(replace(pin, name=routed.pin_names.get((comp.reference, pin.number), pin.name))
+                                                    for pin in comp.pins)) for comp in components]
         # Net names, not internal net codes, identify connectivity.
         return DesignSnapshot(tuple(components), "ipc-pcb", board_path,
                               copper_layers=copper_layers, warnings=tuple(warnings), copper=routed)

@@ -281,3 +281,48 @@ class ClockGuessTests(unittest.TestCase):
         xtal = Component("Y1", "25MHz", "Crystal:Crystal_SMD_3225", (Pin("1", "CLK_25M"),))
         self.assertEqual(self.ck4_fast("CLK_25M", xtal), {"CLK_25M": "clock"})
         self.assertEqual(self.ck4_fast("CLK_25M"), {})   # no source evidence at all
+
+
+class NotFastTests(unittest.TestCase):
+    def test_control_lines_port_pins_and_unused_nets_are_not_fast(self):
+        from velatrace.copper import interface_guess
+        for net in ("ETH_INT_N", "ETH_RX_TERM", "/PHY_RST", "SD_CD", "SD_DAT1_UNUSED", "USB_ID", "ETH_LED1", "RF0", "RF12",
+                    "/ETH_MDIO", "HDMI_PWR"):
+            self.assertIsNone(interface_guess(net), net)
+        for net, interface in (("ETH_RX_N", "ethernet"), ("RF_IN1", "rf"), ("SD_DAT1", "sdio/sd"), ("ANT1", "rf")):
+            self.assertEqual(interface_guess(net), interface, net)
+
+    def test_usb_socket_pins_on_a_net_the_designer_named_otherwise_are_not_usb(self):
+        from velatrace.audit_rules import _usb_pin_nets
+        socket = hs_part("J4", "USB-A", "Connector_USB:USB_A", {"2": "/KBD_DATA", "3": "/KBD_CLK"})
+        usb_socket = Component("J4", "USB-A", "Connector_USB:USB_A", (Pin("2", "/KBD_DATA", "D-"), Pin("3", "/KBD_CLK", "D+")))
+        mcu_pins = Component("J1", "USB-C", "Connector_USB:USB_C", (Pin("A6", "/GPIO20", "D+"), Pin("A7", "Net-(J1-D-)", "D-")))
+        self.assertEqual(_usb_pin_nets(snap(None, socket)), set())        # no pin names: nothing to go on
+        self.assertEqual(_usb_pin_nets(snap(None, usb_socket)), set())    # PS/2 on a USB-A socket
+        self.assertEqual(_usb_pin_nets(snap(None, mcu_pins)), {"/GPIO20", "Net-(J1-D-)"})
+
+
+class FastNetOnPlaneTests(unittest.TestCase):
+    def test_full_speed_usb_across_an_inner_plane_is_quiet(self):
+        from velatrace.rules_copper import check_fast_net_on_plane
+        kinds = {"F.Cu": "microstrip", "In1.Cu": "plane", "In2.Cu": "plane", "B.Cu": "microstrip"}
+        copper = BoardCopper(FOUR, 1.6, (seg("USB_D+", "In2.Cu", (0, 5), (15, 5)), seg("USB_D-", "In2.Cu", (0, 6), (15, 6))),
+                             (), (FilledZone("GND", "In1.Cu", SQUARE), FilledZone("+3V3", "In2.Cu", SQUARE)),
+                             frozenset({"In1.Cu", "In2.Cu"}), {name: model(name, kind) for name, kind in kinds.items()}, {})
+        connector = hs_part("J1", "USB4105", "Connector_USB:USB_C", {"A6": "USB_D+", "A7": "USB_D-"})
+        hub = hs_part("U2", "USB2514B", "Package_DFN_QFN:QFN-36", {"32": "USB_D-", "33": "USB_D+"})
+        mcu = hs_part("U2", "RP2040", "Package_DFN_QFN:QFN-56", {"47": "USB_D-", "46": "USB_D+"})
+        self.assertEqual([f.rule for f in check_fast_net_on_plane(snap(copper, connector, hub))], ["hs.return.no_plane"])
+        self.assertEqual(check_fast_net_on_plane(snap(copper, connector, mcu)), [])
+
+
+class ReturnViaGroupingTests(unittest.TestCase):
+    def test_several_vias_of_one_net_give_one_finding_listing_them(self):
+        copper = four_layer()
+        copper = replace(copper, segments=copper.segments + (seg("USB_D+", "B.Cu", (15, 5), (15, 15)),
+                                                             seg("USB_D+", "F.Cu", (15, 15), (19, 15))),
+                         vias=copper.vias + (Via("USB_D+", (15, 15), FOUR),))
+        (found,) = check_return_vias(snap(copper))
+        self.assertIn("at 2 places", found.title)
+        self.assertIn("5.00, 5.00 mm", found.evidence)
+        self.assertIn("15.00, 15.00 mm", found.evidence)

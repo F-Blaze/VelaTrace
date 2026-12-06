@@ -159,3 +159,10 @@ def test_ethernet_pair_via_mismatch_is_not_reported():
     snapshot = board(track("ETH_TXP", 10), track("ETH_TXP", 2, "B.Cu"), via("ETH_TXP"), via("ETH_TXP", 1),
                      track("ETH_TXN", 12, y=1))
     assert check_pair_vias(snapshot) == []
+
+
+def test_more_full_speed_only_usb_devices_are_quiet():
+    connector = hs_part("J1", "USB4105", "Connector_USB:USB_C", {"A6": "USB_D+", "A7": "USB_D-"})
+    for value in ("nRF52840-QIAA", "STM32WB55CG", "MCP2200", "FT201XS", "TPS25751D", "PIC32MX270F256B", "MKL26Z64"):
+        fs = hs_part("U2", value, "Package_QFP:LQFP-48", {"32": "USB_D-", "33": "USB_D+"})
+        assert ids(hs_adapter_board(connector, fs)) == [], value

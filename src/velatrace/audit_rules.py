@@ -1879,7 +1879,9 @@ def _routed_pairs(snapshot: DesignSnapshot) -> list:
 # an extra via between D+ and D- is far below what that link notices, so pair checks skip them.
 _FULL_SPEED_USB = re.compile(
     r"ESP32-?(?:S2|S3|C3|C5|C6|H2)|RP2040|RP2350|ATMEGA\d+U\d|AT90USB|ATSAMD|SAMD\d\d|STM32(?:F[0-4]|[GLCU]\d)|"
-    r"CH34[0-9]|CH9102|CH55\d|CH32V|CP21\d\d|PCM29\d\d|FT23[012][RXQ]|MCP2221|PIC1[68]F\d*K?5\d|GD32F")
+    r"CH34[0-9]|CH9102|CH55\d|CH32V|CP21\d\d|PCM29\d\d|FT23[012][RXQ]|MCP2221|PIC1[68]F\d*K?5\d|GD32F|"
+    r"NRF5[23]|STM32(?:WB|H5)|MCP22\d\d|CY7C652|FT20[01]X|TPS2575\d|ATXMEGA\d+A\dU|LPC11U|EFM8UB|ATSAML2|"
+    r"PIC32M[XM]|MAX3421|CH9329|CH9350|AT32F4|MK20D|MKL2[67]")
 
 
 _USB_LINE = re.compile(r"USB|D[+-]$|(?<![A-Z])(?:U?D[PMN]|D_?[PN])(?![A-Z])")
@@ -2021,9 +2023,21 @@ def _through_series(snapshot: DesignSnapshot, nets: set[str]) -> set[str]:
 
 def _usb_pin_nets(snapshot: DesignSnapshot) -> set[str]:
     """Nets on a pin named like a USB data line (D+, D-, USB_DP ...) and those behind its series parts,
-    whatever the net is called (/GPIO19, /U5_IO2): the pin names say what a net named after an MCU pin is."""
-    return _through_series(snapshot, {pin.net for comp in snapshot.components for pin in comp.pins
-                                      if _USB_PIN.search(pin.name) and not is_ground(pin.net) and not is_supply_name(pin.net)})
+    whatever the net is called (/GPIO19, /U5_IO2): the pin names say what a net named after an MCU pin is.
+    A group the designer named otherwise (KBD_CLK on a USB-A socket used for PS/2, L_LINK_A on a USB-C
+    socket used for RS-485) is not USB."""
+    found: set[str] = set()
+    for seed in {pin.net for comp in snapshot.components for pin in comp.pins
+                 if _USB_PIN.search(pin.name) and not is_ground(pin.net) and not is_supply_name(pin.net)}:
+        group = _through_series(snapshot, {seed})
+        if not any(net_label(net) and not _USB_OR_PIN_NAME.search(net_label(net)) for net in group):
+            found |= group
+    return found
+
+
+# Net labels that may sit on a USB data line: USB/D+/D-/DP/DM words, or a name taken from an MCU pin.
+_USB_OR_PIN_NAME = re.compile(r"USB|D[+\-]|(?<![A-Z])U?D[PMN](?![A-Z])|D_?[PN](?![A-Z])|GPIO|(?<![A-Z])IO\d|"
+                              r"(?<![A-Z])P[A-Z]?\d|(?:^|_)U\d+_")
 
 
 # A net named CLK is a fast clock only with a source behind it: a crystal/oscillator part on the net, or
@@ -2251,6 +2265,7 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     positioned = any(points for _, points in caps)
     cache: dict = {}
     findings = []
+    places: dict[tuple[str, str, str], list] = defaultdict(list)   # one finding per net and kind
     for via in copper.vias:
         if via.net not in nets:
             continue
@@ -2264,20 +2279,13 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         plane_nets = {net for net in (_fill_net(copper, plane, via.position, cache) for plane in planes) if net}
         at = f"{via.position[0]:.2f}, {via.position[1]:.2f} mm"
         hops = " to ".join(sorted(layers, key=copper.layers.index))
-        label = net_label(via.net) or via.net
         if len(plane_nets) > 1:
             if not positioned or any(pair <= plane_nets and any(dist(p, via.position) <= STITCH_CAP_MM
                                                                 for p in points) for pair, points in caps):
                 continue
             shown = " and ".join(sorted(plane_nets))
-            findings.append(Finding(
-                "hs.return.via", Severity.WARNING, f"{label} changes reference from {shown} at {at}",
-                nets=(via.net,),
-                evidence=f"Via {hops}: the layers reference {', '.join(planes)} ({shown}). A ground via "
-                         f"cannot carry the return between different nets, and no capacitor between {shown} "
-                         f"is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} Estimate; the data rate is not known.",
-                fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to the via, or keep the "
-                    "line on layers that reference the same plane."))
+            places[(via.net, "split", shown)].append((at, f"via {hops} at {at}: the layers reference "
+                                                          f"{', '.join(planes)} ({shown})"))
             continue
         near = [other for other in copper.vias if other is not via and set(planes) <= set(other.layers)
                 and (other.net in plane_nets if plane_nets else is_ground(other.net))
@@ -2285,14 +2293,29 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         if near:
             continue
         shown = next(iter(plane_nets)) if plane_nets else "ground"
-        findings.append(Finding(
-            "hs.return.via", Severity.WARNING, f"{label} changes layers with no {shown} via nearby at {at}",
-            nets=(via.net,),
-            evidence=f"Via {hops}: the signal moves from a layer referenced to {planes[0]} to one referenced "
-                     f"to {planes[-1]}, and no {shown} via joining those planes is within {RETURN_VIA_MM:g} mm, "
-                     f"so the return current detours to the nearest one. {_STALE_FILL} "
-                     "Estimate; the data rate is not known.",
-            fix=f"Place a {shown} via right next to the signal via (one per via, or one shared by a pair)."))
+        places[(via.net, "via", shown)].append((at, f"via {hops} at {at}: from a layer referenced to {planes[0]} "
+                                                    f"to one referenced to {planes[-1]}"))
+    for (net, kind, shown), rows in places.items():
+        label = net_label(net) or net
+        where = rows[0][0] if len(rows) == 1 else f"{len(rows)} places"
+        listed = "; ".join(text for _, text in rows[:4]) + ("; ..." if len(rows) > 4 else "")
+        if kind == "split":
+            findings.append(Finding(
+                "hs.return.via", Severity.WARNING, f"{label} changes reference from {shown} at {where}",
+                nets=(net,),
+                evidence=f"{listed[0].upper()}{listed[1:]}. A ground via cannot carry the return between different "
+                         f"nets, and no capacitor between {shown} is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} "
+                         "Estimate; the data rate is not known.",
+                fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to each via, or keep the "
+                    "line on layers that reference the same plane."))
+        else:
+            findings.append(Finding(
+                "hs.return.via", Severity.WARNING, f"{label} changes layers with no {shown} via nearby at {where}",
+                nets=(net,),
+                evidence=f"{listed[0].upper()}{listed[1:]}. No {shown} via joining those planes is within "
+                         f"{RETURN_VIA_MM:g} mm, so the return current detours to the nearest one. {_STALE_FILL} "
+                         "Estimate; the data rate is not known.",
+                fix=f"Place a {shown} via right next to each signal via (one per via, or one shared by a pair)."))
     return findings
 
 

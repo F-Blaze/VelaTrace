@@ -588,9 +588,11 @@ def check_fast_net_on_plane(snapshot: DesignSnapshot) -> list[Finding]:
     for seg in copper.segments:
         if seg.layer in inner and fast.interfaces.get(seg.net) in _PLANE_SENSITIVE and seg.net not in poured[seg.layer]:
             on_plane[seg.layer][seg.net] += seg.length_mm
+    from .audit_rules import _full_speed_usb   # 12 Mbit/s USB does not notice the plane it crosses
+    slow = {net for nets in on_plane.values() for net in nets if _full_speed_usb(snapshot, net, net)}
     findings = []
     for layer, nets in sorted(on_plane.items()):
-        nets = {net: length for net, length in nets.items() if length >= 5.0}   # a via stub is not a route
+        nets = {net: length for net, length in nets.items() if length >= 5.0 and net not in slow}   # a via stub is not a route
         if not nets:
             continue
         shown = ", ".join(f"{net} {length:.0f} mm" for net, length in sorted(nets.items()))
