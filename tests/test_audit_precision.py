@@ -305,6 +305,14 @@ def test_morpho_and_launchpad_headers_are_templates():
     plain = part("J1", "Conn_01x04", "Connector_PinHeader_2.54mm:PinHeader_1x04", ("1", "+12V_IN"), ("2", "GND"))
     assert [f.nets for f in rules(design(plain, load, cap()), "net.single_pin")] == [("+12V_IN",)]
 
+
+def test_port_pin_echo_and_mounting_hole_nets():
+    mcu = part("U1", "RP2040", "Package_DFN_QFN:QFN-56", ("1", "+3V3", "IOVDD", "power_in"), ("2", "GND", "GND", "power_in"),
+               ("40", "GPIO27_ADC1", "GPIO27_ADC1", "bidirectional"), ("41", "/WIRED", "GPIO28_ADC2", "bidirectional"))
+    hole = part("R9", "0R", "Resistor_SMD:R_0402", ("1", "/MountingHole_4"), ("2", "GND"))
+    found = rules(design(mcu, hole, cap()), "net.single_pin")
+    assert [f.nets for f in found] == [("/WIRED",)]  # a label that is not the pin's own name is still reported
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):

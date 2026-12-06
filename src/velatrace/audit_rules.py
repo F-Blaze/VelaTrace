@@ -1114,15 +1114,17 @@ def _repeats_pin_name(net: str, pin: Pin) -> bool:
     def alias(name: str) -> str:
         return re.sub(r"^(?:GPIO|GP|IO|P)(?=[A-K]?\d)", "", name)
     label = net_label(net)
+    tokens = re.split(r"[/\s,\\]+", pin.name.upper())
+    if label in tokens and _PORT_NAME.fullmatch(label.split("_")[0]):
+        return True  # the whole port-style pin name repeated (GPIO27_ADC1 on the pin GPIO27_ADC1)
     return bool(_PORT_NAME.fullmatch(label)) and any(
-        _PORT_NAME.fullmatch(token) and alias(token) == alias(label)
-        for token in re.split(r"[/\s,\\]+", pin.name.upper()))
+        _PORT_NAME.fullmatch(token) and alias(token) == alias(label) for token in tokens)
 
 
 # Template labels on a connector pin that only name the header pin's function (Raspberry Pi 40-pin header etc.).
 _R6_STANDARD_LABEL = re.compile(
     r"\d{1,2}|GPIO_?\d*|IO_?\d+|[DA]\d{1,2}|P[A-K]?\d{1,3}|ID_S(?:[DC]L?|DA)|[TR]XD?\d?|SDA\d?|SCL\d?|SCLK|SCK|MOSI|MISO|CE\d|CS\d?"
-    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*"
+    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*|GP\d{1,2}"
     r"|IOREF|AREF|N?RE?SE?T|RAW")  # Arduino shield-header template labels
 
 
@@ -1138,6 +1140,9 @@ def _r6_documentation_label(net: str, pin: Pin) -> bool:
 _TEMPLATE_HEADER = re.compile(r"ARDUINO|SHIELD|RASPBERRY|(?<![A-Z])RPI|RASPI|PI_?HAT|(?<![A-Z])PI_?HEADER|GPIO|DEV.?KIT|DEV.?BOARD|"
                               r"NUCLEO|MORPHO|LAUNCHPAD|BOOSTERPACK|(?<![A-Z])TIVA|(?<![A-Z])PICO(?![A-Z])|ESP32|XIAO|"
                               r"PRO.?MICRO|^POWER .*1X08")
+
+
+_MOUNTING_HOLE_NET = re.compile(r"MOUNTING.?HOLE")
 
 
 def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
@@ -1166,6 +1171,8 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
             continue  # template label naming the header pin's standard function (GPIO17, ID_SD, TXD ...)
         if plugin and (_base_type(pin) in {"power_in", "power_out"} or is_supply_name(net)):
             continue  # an unused supply pin of a dev board (its 3V3 output, its USB 5V): the board makes it
+        if _MOUNTING_HOLE_NET.search(net_label(net).upper()):
+            continue  # a mounting hole placed on the PCB only (no schematic symbol) is the net's other end
         twins = sorted(other for other in by_label[net_label(net)]
                        if other != net and len(design.nodes[other]) > 1)
         if twins:
