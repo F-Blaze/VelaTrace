@@ -147,6 +147,16 @@ _OPEN_OK_BY_PART = (
     (re.compile(r"STM32"), {"NRST"}), (re.compile(r"RP2040|RP2350"), {"RUN"}), (re.compile(r"SX126\d"), {"NRESET"}),
     # LM386 GAIN pins open = the datasheet's default gain of 20; 555 CONTROL/CV only takes an optional 10 nF.
     (re.compile(r"LM386"), {"GAIN"}), (re.compile(r"(?<!\d)[NS]?E?555|LM555|TLC555|ICM7555|7555"), {"CV", "CONT", "CTRL", "CONTROL"}),
+    # Darlington/source arrays: each input has an internal resistor to ground (ULN2003 2.7k + 7.2k/3k, TBD62783
+    # pull-down), so an unused channel stays off.
+    (re.compile(r"ULN200[1-4]|ULN2803|TBD627\d\d"), {f"{p}{n}" for p in ("I", "IN", "") for n in range(1, 9)}
+     | {f"{n}B" for n in range(1, 9)}),
+    # CP2102N RSTb has an internal pull-up; ESP32 module SENSOR_VP/VN (GPIO36/39) are spare input-only GPIOs;
+    # RTL8201 TXD2/TXD3 (MII only) have internal pull-downs.
+    (re.compile(r"CP2102N"), {"RSTB", "RST"}), (re.compile(r"ESP32-WRO(?:OM|VER)"), {"VP", "VN"}),
+    (re.compile(r"RTL8201"), {"TXD2", "TXD3"}),
+    # BTS7960/BTN79xx half-bridge (and IBT-2 boards built on it): IS is the current-sense output, often typed input.
+    (re.compile(r"BTS79\d\d|BTN79\d\d|IBT-?2"), {"IS"}),
 )
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
