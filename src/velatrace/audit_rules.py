@@ -25,6 +25,8 @@ from dataclasses import replace
 from decimal import Decimal
 from math import dist
 import re
+import threading
+import time
 from importlib import import_module
 from typing import Callable, Iterable
 
@@ -2145,6 +2147,7 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
     gaps: dict[str, list] = defaultdict(list)
     uncovered: dict[str, float] = defaultdict(float)  # full-speed nets: all unreferenced length, any stretch
     for seg in copper.segments:
+        tick()
         model = copper.models.get(seg.layer)
         if seg.net not in nets or model is None or seg.layer in copper.planes:
             continue
@@ -2251,6 +2254,7 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     for via in copper.vias:
         if via.net not in nets:
             continue
+        tick()
         layers = {layer for point, layer in ends[via.net]
                   if layer in via.layers and dist(point, via.position) <= VIA_TOUCH_MM}
         refs = [_references(copper, layer) for layer in layers]
@@ -2436,19 +2440,52 @@ BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
 EXPERIMENTAL_RULES = frozenset(rule for rule in BETA_RULES if not rule.startswith(("hs.", "fit.", "pcb.")))
 
 
+# The heavy checks stop at this limit and say which ones did not finish (a check never hangs the window).
+HEAVY_TIME_LIMIT_S = 120.0
+
+
+class TimeLimit(Exception):
+    """The heavy checks ran past their time limit (raised by tick() inside long loops)."""
+
+
+_clock = threading.local()
+
+
+def tick() -> None:
+    """Called inside the long loops of heavy checks: raises TimeLimit once run_heavy's deadline has passed."""
+    end = getattr(_clock, "end", None)
+    if end is not None and time.monotonic() > end:
+        raise TimeLimit
+
+
 def experimental_note(count: int) -> str:
     return f"{count} experimental note{'s' if count != 1 else ''} hidden (Setup → Hide experimental checks is on)"
 
 
-def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check]) -> list[Finding]:
+def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check],
+         deadline: float | None = None) -> list[Finding]:
     findings: list[Finding] = []
+    stopped: list[str] = []
     for name, check in [*checks.items(), *((getattr(provider, "__name__", "extra"), provider)
                                            for provider in providers)]:
+        if deadline is not None and time.monotonic() > deadline:
+            stopped.append(name)
+            continue
         try:
             findings.extend(check(snapshot))
+        except TimeLimit:
+            stopped.append(name)
         except Exception as exc:  # a check bug must not block the rest of the audit
             findings.append(Finding("audit.check_failed", Severity.INFO,
                                     f"The {name} check could not run", evidence=str(exc) or type(exc).__name__))
+    if stopped:
+        findings.append(Finding(
+            "audit.time_limit", Severity.INFO,
+            f"Heavy checks stopped at the time limit; {len(stopped)} did not finish",
+            evidence=f"Not finished on this board: {', '.join(stopped)}. These report nothing this time; "
+                     "every other heavy result shown is complete. Nothing on the board was changed.",
+            fix="Run heavy checks again with fewer programs open. If they stop again, this board is larger "
+                "than these checks can cover in the time allowed."))
     return sort_findings([replace(item, severity=Severity.INFO) if item.rule in BETA_RULES or item.rule in INFO_RULES
                           else item
                           for item in findings])
@@ -2469,9 +2506,15 @@ def run_rules(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None
     return [item for item in found if item.rule not in EXPERIMENTAL_RULES]
 
 
-def run_heavy(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None) -> list[Finding]:
-    """The heavy checks (HEAVY_RULES) plus providers; no providers by default."""
-    return _run(HEAVY_RULES, snapshot, providers or ())
+def run_heavy(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None,
+              time_limit_s: float | None = HEAVY_TIME_LIMIT_S) -> list[Finding]:
+    """The heavy checks (HEAVY_RULES) plus providers; no providers by default. Checks still running at
+    time_limit_s stop (see tick) and one audit.time_limit note names them; None means no limit."""
+    _clock.end = None if time_limit_s is None else time.monotonic() + time_limit_s
+    try:
+        return _run(HEAVY_RULES, snapshot, providers or (), _clock.end)
+    finally:
+        _clock.end = None
 
 
 def saving_total(findings: Iterable[Finding]) -> Decimal:

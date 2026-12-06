@@ -24,6 +24,7 @@ from .bom import _ref_key, lcsc_code, mpn_of
 from .easyeda import RealPad, RealPart, _text, parse_component
 from .errors import VelaTraceError
 from .findings import Finding, Severity
+from .audit_rules import tick
 from .footprint_fit import compare, fit3_generic_header, fit_candidates, kicad_pads, pad_names, pad_nets
 from .jlc_http import JlcNetError, request
 from .models import DesignSnapshot
@@ -35,6 +36,7 @@ DIGIKEY_SEARCH_URL = "https://api.digikey.com/products/v4/search/keyword"
 EASYEDA_INTERVAL = 1.0      # seconds between requests: a person clicking, not a crawler
 DIGIKEY_INTERVAL = 0.6      # their limit is per second and exceeding it suspends the account
 MAX_PARTS = 200             # EasyEDA requests per run; the rest is looked up on the next run
+LOOKUP_TIME_LIMIT_S = 240.0  # no new request after this long (MAX_PARTS at 1 s each fits); answers so far are kept
 MAX_DIGIKEY = 50            # DigiKey searches per run (their daily limit is 1000)
 MAX_FAILURES = 3            # consecutive failures per source before it is left alone this run
 EASYEDA_FAILURES = 5        # EasyEDA is rate limited rather than down: more codes, each retried, before giving up
@@ -380,9 +382,12 @@ class PartLookup:
 
     def fetch(self, *, network: bool = True, fetch=request, sleep: Callable[[float], None] = time.sleep,
               clock: Callable[[], float] = time.monotonic, now: Callable[[], datetime] | None = None,
-              choose=None, ask=None) -> None:
-        """Pads for every target. network=False answers from the cache only and opens no socket."""
+              choose=None, ask=None, time_limit_s: float | None = LOOKUP_TIME_LIMIT_S) -> None:
+        """Pads for every target. network=False answers from the cache only and opens no socket.
+        No new request starts once time_limit_s has passed (None: no limit); those parts stay unchecked."""
         now = now or (lambda: datetime.now(timezone.utc))
+        end = None if time_limit_s is None else clock() + time_limit_s
+        late = ("not looked up", "the lookup time limit was reached; run heavy checks again (answers so far are saved)")
         choose, ask = choose or self.choose, ask or self.ask
         easyeda_pace, asked, streak = _Pace(EASYEDA_INTERVAL, sleep, clock), 0, 0
         client = _DigiKey(self.digikey, fetch, _Pace(DIGIKEY_INTERVAL, sleep, clock), clock) if self.digikey else None
@@ -394,6 +399,8 @@ class PartLookup:
                     by_code[code] = part
                 elif not network:
                     by_code[code] = ("not looked up", "not saved from an earlier run; looked up offline only")
+                elif end is not None and clock() > end:
+                    by_code[code] = late
                 elif asked >= MAX_PARTS:
                     by_code[code] = ("not looked up", f"over the limit of {MAX_PARTS} per run; run again")
                 elif streak >= EASYEDA_FAILURES:
@@ -417,6 +424,8 @@ class PartLookup:
                     outcome = ("not found", "not on LCSC, and no DigiKey credentials are set up")
                 elif not network:
                     outcome = ("not looked up", "DigiKey is only asked when you allow lookups")
+                elif end is not None and clock() > end:
+                    outcome = late
                 elif searched >= MAX_DIGIKEY or streak >= MAX_FAILURES:
                     outcome = ("not looked up", "DigiKey limit reached for this run")
                 else:
@@ -459,6 +468,7 @@ class PartLookup:
             by_ref = {comp.reference: comp for comp in snapshot.components}
             found = []
             for ref, part in self.parts.items():
+                tick()
                 if ref in by_ref:
                     for item in compare(ref, kicad_pads(by_ref[ref]), part, pad_nets(by_ref[ref]),
                                         fit3_generic_header(by_ref[ref]), pad_names(by_ref[ref])):

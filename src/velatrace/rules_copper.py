@@ -12,6 +12,7 @@ import re
 
 from .findings import Finding, Severity
 from .models import DesignSnapshot
+from .audit_rules import tick
 
 # --- pcb.exposed_pad_open ----------------------------------------------------------------------
 
@@ -79,6 +80,7 @@ def check_exposed_pad_open(snapshot: DesignSnapshot) -> list[Finding]:
     values = {c.reference: c.value for c in snapshot.components}
     findings = []
     for ref, big, inside, pads in _exposed_pads(copper):
+        tick()
         if _EP_MAY_FLOAT.search(values.get(ref, "")):
             continue
         name = f"pad {big.number}" if big.number else "the unnumbered centre pad"
@@ -132,6 +134,7 @@ def check_thermal_vias_missing(snapshot: DesignSnapshot) -> list[Finding]:
     values = {c.reference: c.value for c in snapshot.components}
     findings = []
     for ref, big, inside, _ in _exposed_pads(copper):
+        tick()
         value = values.get(ref, "")
         if _open(big.net) or not _HOT_PART.search(value) or any(p.kind == "thru_hole" for p in inside):
             continue
@@ -268,6 +271,7 @@ def check_mains_spacing(snapshot: DesignSnapshot) -> list[Finding]:
         return min(x1, x2) - r, min(y1, y2) - r, max(x1, x2) + r, max(y1, y2) + r
     worst: dict[tuple[str, str], tuple] = {}
     for a in hot:
+        tick()
         ax0, ay0, ax1, ay1 = box(a)
         for b in cold:
             if b[0] in neutral and a[0] not in line:

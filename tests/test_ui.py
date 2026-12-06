@@ -845,6 +845,24 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertIsNone(window.heavy_findings)
         self.assertNotIn("Heavy checks", self.heading_texts(window))
 
+    def test_heavy_checks_say_so_when_kicad_does_not_send_the_copper(self):
+        from velatrace import ui
+        from velatrace.ipc import COPPER_UNREAD
+        window = self.launch()
+        _, reader = self.open_board_audit(window)
+        window.audit_snapshot = replace(window.audit_snapshot, path=None)
+        unread = replace(window.audit_snapshot, warnings=(f"{COPPER_UNREAD} Timed out",), copper=None)
+        connect = []
+        reader = SimpleNamespace(read_board=lambda copper=False: unread, version=(10, 0, 6))
+        with patch.object(ui.KiCadReader, "connect", side_effect=lambda **kw: connect.append(kw) or reader):
+            window.heavy_button.click()
+            self.settle(window)
+        self.assertEqual(connect, [{"timeout_ms": ui.COPPER_TIMEOUT_MS}])
+        note = [item for item in window.heavy_findings if item.rule == "audit.copper_unread"]
+        self.assertEqual(len(note), 1)
+        self.assertIn("Timed out", note[0].evidence)
+        self.assertIn("did not run", note[0].title)
+
     def lookup_board(self, window, *parts):
         """Audit a fake open board whose footprints have pad offsets (so they are lookup candidates)."""
         from velatrace import ui

@@ -168,3 +168,24 @@ def test_board_file_net_names_are_unescaped_like_the_netlist():
     node = parse('(segment (net "/NFC {slash} PN7160/RF_P"))')
     assert _net_name(node, {}) == "/NFC / PN7160/RF_P"
     assert _net_name(parse('(segment (net "+3V3"))'), {}) == "+3V3"
+
+
+class ReadOnlyTests(unittest.TestCase):
+    def test_heavy_read_only_calls_read_methods_on_the_board(self):
+        """The heavy checks' IPC read never edits: every board attribute it touches is a getter or a name."""
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+        inner = fake_board(BOARD.read_text(encoding="utf-8"))
+        inner.get_footprints = lambda: []
+        inner.get_enabled_layers = lambda: [BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu]
+        inner.name = ""
+        touched = []
+
+        class Recorder:
+            def __getattr__(self, name):
+                touched.append(name)
+                return getattr(inner, name)
+        board = Recorder()
+        client = SimpleNamespace(get_version=lambda: SimpleNamespace(major=10, minor=0, patch=6), get_board=lambda: board)
+        KiCadReader(client).read_board(copper=True)
+        self.assertIn("get_as_string", touched)
+        self.assertEqual([name for name in touched if not name.startswith("get_") and name not in {"name", "document"}], [])

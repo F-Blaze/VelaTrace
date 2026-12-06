@@ -1,4 +1,6 @@
 """Bounded, non-evaluating Specctra S-expression reader."""
+import re
+
 from .errors import ValidationError
 
 
@@ -21,9 +23,55 @@ class JoinedAtom(str):
 KICAD_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
 
 
+# One KiCad token per match: '(' | ')' | "quoted" | bare atom | a lone '"' (unterminated string).
+# Every character starts some alternative, so consecutive matches cover the whole text.
+_KICAD_TOKEN = re.compile(r'\s*(?:(\()|(\))|"([^"\\]*(?:\\.[^"\\]*)*)"|([^\s()"][^\s()]*)|("))', re.S)
+_KICAD_ESCAPE = re.compile(r"\\(.)", re.S)
+# KiCad's own files: the 32 MB size limit bounds them; a large board has several million tokens
+# (mostly zone fill points). Specctra input from other tools keeps the 2,000,000 limit.
+KICAD_MAX_TOKENS = 16_000_000
+
+
+def _parse_kicad(text: str) -> list:
+    """parse(kicad=True): the same tree as the character loop below, tokenised by one regex
+    (a 20 MB board took about 5 minutes character by character)."""
+    stack, roots, count = [], [], 0
+    for match in _KICAD_TOKEN.finditer(text):
+        opened, closed, quoted, atom, lone = match.groups()
+        if opened:
+            node = []
+            (stack[-1] if stack else roots).append(node)
+            stack.append(node)
+            if len(stack) > 80:
+                raise ValidationError("Specctra nesting is too deep.")
+        elif closed:
+            if not stack:
+                raise ValidationError("Unmatched Specctra closing parenthesis.")
+            stack.pop()
+        elif lone:
+            raise ValidationError("Unterminated Specctra string.")
+        elif not stack:
+            raise ValidationError("Specctra text outside its root expression.")
+        elif quoted is not None:
+            stack[-1].append(QuotedAtom(_KICAD_ESCAPE.sub(lambda m: KICAD_ESCAPES.get(m[1], m[1]), quoted)
+                                        if "\\" in quoted else quoted))
+        elif atom:
+            stack[-1].append(atom)
+        else:
+            continue   # trailing whitespace
+        count += 1
+        if count > KICAD_MAX_TOKENS:
+            raise ValidationError("The board has more than 16,000,000 tokens; designs this large are not supported.")
+    if stack or len(roots) != 1 or not roots[0]:
+        raise ValidationError("Malformed Specctra document; nothing was applied.")
+    return roots[0]
+
+
 def parse(text: str, *, kicad: bool = False) -> list:
     if not isinstance(text, str) or len(text) > 32_000_000:
         raise ValidationError("Specctra input is missing or exceeds 32 MB.")
+    if kicad:
+        return _parse_kicad(text)
     stack, roots, i, count = [], [], 0, 0
     while i < len(text):
         char = text[i]

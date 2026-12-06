@@ -507,3 +507,13 @@ def test_nothing_unchecked_means_no_unverified_finding(tmp_path):
     lookup.identify()
     Net().run(lookup)
     assert "fit.unverified" not in {item.rule for item in lookup.provider()(board)}
+
+
+def test_no_new_lookup_starts_after_the_time_limit(tmp_path):
+    lookup = lookup_for(*(part(f"J{i}", fields={"LCSC": f"C{i}"}) for i in range(1, 6)), tmp_path=tmp_path)
+    lookup.identify()
+    net = Net(easyeda={f"C{i}": {"success": False} for i in range(1, 6)})
+    net.run(lookup, time_limit_s=2.1)        # 3 requests (0, 1, 2 s, 0.2 s each); the 4th would be decided at 2.2 s
+    assert len(net.urls("easyeda.com")) == 3
+    late = [ref for ref, (_, why) in lookup.unchecked.items() if "time limit" in why]
+    assert late == ["J4", "J5"]

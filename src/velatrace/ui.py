@@ -34,7 +34,7 @@ from .dsn import ExportTicket, accept_export, export_live
 from .errors import ExportUnavailable, RoutingCancelled, ValidationError
 from .findings import Finding, Severity
 from .flags import Bucket, Function, Verdict
-from .ipc import KiCadReader
+from .ipc import COPPER_TIMEOUT_MS, COPPER_UNREAD, KiCadReader
 from .jlc_catalog import best_parts_db
 from .kicad_cli import KiCadCli, sweep_stale_settings
 from .rules_copper import schematic_sync
@@ -1315,10 +1315,21 @@ class MainWindow(QMainWindow):
             return
         lookup, network = prepared
         def operation(_):
-            snapshot = KiCadReader.connect().read_board(copper=True)
+            snapshot = KiCadReader.connect(timeout_ms=COPPER_TIMEOUT_MS).read_board(copper=True)
             if snapshot.path != self.audit_snapshot.path:
                 raise ValidationError("The open board changed. Run Check design again.")
             providers = []
+            unread = next((w[len(COPPER_UNREAD):].strip() for w in snapshot.warnings if w.startswith(COPPER_UNREAD)), None)
+            if unread is not None:
+                def copper_unread(_):
+                    return [Finding(
+                        "audit.copper_unread", Severity.INFO,
+                        "High-speed and copper checks did not run: KiCad did not send the board's copper",
+                        evidence=f"Reading the routed board over KiCad's IPC API failed ({unread}). The hs.* and pcb.* "
+                                 "checks need it; the footprint checks below still ran. Nothing on the board was changed.",
+                        fix="Save the board, keep KiCad responsive (no dialog open) and run heavy checks again. "
+                            "Boards over 32 MB are not supported.")]
+                providers.append(copper_unread)
             schematic = snapshot.path.with_suffix(".kicad_sch") if snapshot.path else None
             if schematic is not None and schematic.is_file():
                 try:   # pcb.schematic_mismatch compares the board with the saved schematic; skipped if it will not export
