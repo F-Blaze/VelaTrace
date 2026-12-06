@@ -2075,6 +2075,7 @@ def _fast_nets(snapshot: DesignSnapshot) -> dict[str, str]:
     nets = ({net: "USB data" for net in _usb_pin_nets(snapshot)}
             | {net: "differential pair" for pair in found.pairs for net in pair} | guesses)
     return {net: guess for net, guess in nets.items() if not _CRYSTAL.search(net_label(net)) and net not in adapter
+            and not is_ground(net) and not is_supply_name(net)
             and not _CHIP_SELECT.search(net_label(net)) and not _SLOW_LINE.search(net_label(net))}
 
 

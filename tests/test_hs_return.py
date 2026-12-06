@@ -326,3 +326,15 @@ class ReturnViaGroupingTests(unittest.TestCase):
         self.assertIn("at 2 places", found.title)
         self.assertIn("5.00, 5.00 mm", found.evidence)
         self.assertIn("15.00, 15.00 mm", found.evidence)
+
+
+class SlowNamesTests(unittest.TestCase):
+    def test_a_usb_net_class_does_not_make_uart_or_supply_nets_fast(self):
+        from velatrace.audit_rules import _fast_nets
+        from velatrace.copper import NetClassInfo, interface_guess
+        for net in ("/RX_TX", "UART_TX", "TXD", "/TX_RX", "CTS"):
+            self.assertIsNone(interface_guess(net, "USB"), net)
+        self.assertEqual(interface_guess("/BRIDGE_A", "USB"), "usb")
+        usb = NetClassInfo("USB")
+        copper = replace(two_layer("unreferenced", "+5V_USB"), net_classes={"+5V_USB": usb})
+        self.assertEqual(_fast_nets(snap(copper)), {})

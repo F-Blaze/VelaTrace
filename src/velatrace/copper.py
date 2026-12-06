@@ -355,6 +355,7 @@ _SIDEBAND = re.compile(r"(?:^|[_\W])N?(?:REQ|EN|ENA|ENABLE|OE|STOP|STBY|SEL)\d?(
 # interrupts, resets, LEDs, card detect, termination and management lines are slow or not signals at all.
 _CONTROL = re.compile(r"(?:^|_)N?(?:INT|IRQ|RST|RESET|LED\d?|LINK|ACT|MDIO|MDC|PWDN|PWR|TERM|CD|WP|DET|DETECT|ID|"
                       r"UNUSED|NC|SPARE)N?\d?(?:_|$)")
+_UART = re.compile(r"(?:^|_)(?:[RT]XD?\d?|RTS|CTS|DTR|DSR)$|RX_?TX|TX_?RX")
 # PIC and similar MCUs name port F pins RF0..RF15: GPIOs, not RF.
 _PORT_PIN = re.compile(r"R[A-K]\d{1,2}")
 
@@ -370,6 +371,8 @@ def interface_guess(net: str, net_class: str = "") -> str | None:
         if label and pattern.fullmatch(label) and not (
                 interface == "clock" and (_SLOW.search(label) or _SIDEBAND.search(label))):
             return interface
+    if label and (_SLOW.search(label) or _UART.search(label)):
+        return None   # the name says a slow bus, whatever class the designer filed it under (a "USB" class for a bridge chip)
     upper = net_class.upper()
     for interface, word in _CLASS_HINTS:
         if re.search(rf"(?:^|[^A-Z]){word}(?:[^A-Z]|$)", upper):
