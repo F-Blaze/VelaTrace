@@ -130,6 +130,12 @@ _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
 _OPEN_OK_PIN = {"SWCLK", "SWDIO", "SWO", "SWDCK", "TCK", "TMS", "TDI", "TDO", "DRDY", "RDY", "INT", "INT1",
                 "INT2", "IRQ", "ALERT",
                 "NC", "DNC"}  # no-connect pins a symbol types as inputs (HMC5883L NC, SDRAM NC, 27C010 pin 30)
+# Whole pin names that mean an output (LED data out, counter/latch Q, open-drain fault and flag pins, the crystal
+# oscillator's output side, FTDI CBUS, UART handshake outputs). Some symbols type these pins as inputs; an unused
+# output may stay open, so reporting it is wrong (rounds A-I: in 8 ruled findings, none where it was the problem).
+# The crystal's input side (XI, OSC_IN, XTAL1) is still reported.
+_OUTPUT_PIN_NAME = re.compile(r"D_?OUT|S?DO|Q\d{0,2}|Q[A-H]'?|N?FAULTB?|N?FLT|N?FLA?G|XO|XOUT|XSCO|OSCO|OSC_?OUT|"
+                              r"XTAL_?OUT|XTAL2|CLK_?OUT|CBUS\d|N?RTS|N?DTR")
 # Input pins that may float on a part family live in part_facts.PART_FACTS, each with its datasheet source.
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
@@ -1456,6 +1462,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         floating = [pin for pin in ic.pins if _in4_input_like(pin)
                     and _open_net(design, ic, pin) and not _is_gpio(pin)
                     and not _TRIM_PIN.search(pin.name.upper())
+                    and not _OUTPUT_PIN_NAME.fullmatch(re.sub(r"[~{}#]", "", pin.name.upper()))
                     and not set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & (_OPEN_OK_PIN | open_ok)]
         if not floating:
             continue

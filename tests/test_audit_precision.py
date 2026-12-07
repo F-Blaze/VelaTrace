@@ -560,3 +560,19 @@ def test_input_driven_by_a_dnp_plug_in_module_is_not_floating():
     assert rules(design(switch, teensy, cap(a="+5V")), "pin") == []  # hand-fitted plug-in board drives it
     driver = replace(part("U5", "74HC125", "Package_SO:SOIC-14", ("2", "/3V3_EN", "1Y", "output")), dnp=True)
     assert [f.refs for f in rules(design(switch, driver, cap(a="+5V")), "pin")] == [("U2",)]  # unfitted chip: open
+
+
+@pytest.mark.parametrize("value,name", [
+    ("SK6812MINI-E", "DOUT"), ("74HC4060", "Q12"), ("IS32LT3954", "FAULTB"), ("W6100", "XSCO"), ("FT230XS", "CBUS0"),
+    ("FT230XS", "~{RTS}")])
+def test_output_named_pins_a_symbol_types_as_inputs_stay_quiet(value, name):  # an unused output may stay open
+    assert rules(design(_open_input_chip(value, name)), "pin") == []
+
+
+def test_crystal_input_still_reports_when_its_output_side_is_quiet():
+    mcu = part("U1", "STM32WB55CGU6", "Package_DFN_QFN:QFN-48", ("1", "+3V3", "VDD", "power_in"),
+               ("2", "GND", "GND", "power_in"), ("5", "unconnected-(U1-OSC_IN-Pad5)", "OSC_IN", "input"),
+               ("6", "unconnected-(U1-OSC_OUT-Pad6)", "OSC_OUT", "input"))
+    found = rules(design(mcu), "pin")
+    assert [f.nets for f in found] == [("unconnected-(U1-OSC_IN-Pad5)",)]
+    assert [f.refs for f in rules(design(_open_input_chip("74HC165", "DS")), "pin")] == [("U1",)]  # serial data in
