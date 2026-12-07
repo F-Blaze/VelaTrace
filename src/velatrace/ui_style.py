@@ -5,7 +5,6 @@ rubber segment, warm tooltip) are only inspired by React Bits, no code from it. 
 ui_effects, so set_motion(False) snaps every state."""
 from __future__ import annotations
 
-import gc
 import math
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QVariantAnimation
@@ -183,20 +182,11 @@ class VelaStyle(QProxyStyle):
 
     def set_tokens(self, tokens):
         self.c = {key: qcolor(value) for key, value in tokens.items() if key in DEFAULTS}
-        # allWidgets() copies the C++ pointers, then wraps each in Python. Wrapping allocates, so the cyclic GC can
-        # run midway; if it frees a closed window that only a reference cycle kept, its children's pointers still
-        # in the list dangle and shiboken segfaults. Keep the GC off until the walk is done.
-        gc_was_on = gc.isenabled()
-        gc.disable()
-        try:
-            for widget in QApplication.allWidgets():
-                if isinstance(widget, QPushButton) and widget.objectName() == "textButton":
-                    self.tint(widget)
-            for widget in QApplication.topLevelWidgets():
-                widget.update()
-        finally:
-            if gc_was_on:
-                gc.enable()
+        for widget in QApplication.allWidgets():
+            if isinstance(widget, QPushButton) and widget.objectName() == "textButton":
+                self.tint(widget)
+        for widget in QApplication.topLevelWidgets():
+            widget.update()
 
     def tint(self, button):
         """Label colour by role: white on primary and on the checked pill, accent links, red danger."""
