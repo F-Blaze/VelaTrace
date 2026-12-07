@@ -30,6 +30,7 @@ from typing import Callable, Iterable
 
 from .bom import _KIND_VALUE_SIZE, lcsc_code, mpn_of, parse_value
 from .findings import Finding, Severity
+from .part_facts import open_ok_names, pin_fact
 from .models import Component, DesignSnapshot, Pin
 from . import rules_polarity
 
@@ -129,45 +130,7 @@ _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
 _OPEN_OK_PIN = {"SWCLK", "SWDIO", "SWO", "SWDCK", "TCK", "TMS", "TDI", "TDO", "DRDY", "RDY", "INT", "INT1",
                 "INT2", "IRQ", "ALERT",
                 "NC", "DNC"}  # no-connect pins a symbol types as inputs (HMC5883L NC, SDRAM NC, 27C010 pin 30)
-# Input pins that may float on a part family (matched on value + MPN), with the datasheet reason.
-# Only the listed pins: any other open input of the same part is still reported.
-_OPEN_OK_BY_PART = (
-    # I2C EEPROM/FRAM (24Cxx, AT24, CAT24, FM24, M24): A0-A2 (E0-E2 on ST), WP/WC have internal pull-downs.
-    (re.compile(r"(?<![A-Z0-9])24[A-Z]{1,3}\d{1,4}|AT24|CAT24|FM24|M24[A-Z]?\d"), {"A0", "A1", "A2", "E0", "E1", "E2", "WP", "WC"}),
-    # CH340/CH341 USB-UART: modem inputs have internal pull-ups, R232 an internal pull-down.
-    (re.compile(r"CH34[01]"), {"CTS", "DSR", "RI", "DCD", "R232"}),
-    # CP210x / FT23x USB-UART: unused modem-control inputs may be left open (internal pull-ups).
-    (re.compile(r"CP210\d|FT23[012]"), {"CTS", "DSR", "RI", "DCD"}),
-    # TPS709 LDO: "EN is pulled high by a 300-nA current source; EN can be left floating to enable the device".
-    (re.compile(r"TPS709"), {"EN"}),
-    # DRV8316 hardware variants: MODE/GAIN/SLEW/OCP-SR are four-level inputs set by a resistor; Hi-Z is one level.
-    (re.compile(r"DRV8316"), {"MODE", "GAIN", "SLEW", "OCP", "SR"}),
-    # BQ76942/BQ76952 multifunction pins: unused, they stay disabled in the default configuration and may float.
-    (re.compile(r"BQ769[45]2"), {"TS3", "DCHG", "DDSG", "FUSE", "PCHG", "PDSG"}),
-    # Reset inputs with an internal pull-up (STM32 NRST ~40 kOhm, RP2040/RP2350 RUN, SX126x NRESET): open = running.
-    (re.compile(r"STM32"), {"NRST"}), (re.compile(r"RP2040|RP2350"), {"RUN"}), (re.compile(r"SX126\d"), {"NRESET"}),
-    # LM386 GAIN pins open = the datasheet's default gain of 20; 555 CONTROL/CV only takes an optional 10 nF.
-    (re.compile(r"LM386"), {"GAIN"}), (re.compile(r"(?<!\d)[NS]?E?555|LM555|TLC555|ICM7555|7555"), {"CV", "CONT", "CTRL", "CONTROL"}),
-    # Darlington/source arrays: each input has an internal resistor to ground (ULN2003 2.7k + 7.2k/3k, TBD62783
-    # pull-down), so an unused channel stays off.
-    (re.compile(r"ULN200[1-4]|ULN2803|TBD627\d\d"), {f"{p}{n}" for p in ("I", "IN", "") for n in range(1, 9)}
-     | {f"{n}B" for n in range(1, 9)}),
-    # CP2102N RSTb has an internal pull-up; ESP32 module SENSOR_VP/VN (GPIO36/39) are spare input-only GPIOs;
-    # RTL8201 TXD2/TXD3 (MII only) have internal pull-downs.
-    (re.compile(r"CP2102N"), {"RSTB", "RST"}), (re.compile(r"ESP32-WRO(?:OM|VER)"), {"VP", "VN"}),
-    (re.compile(r"RTL8201"), {"TXD2", "TXD3"}),
-    # BTS7960/BTN79xx half-bridge (and IBT-2 boards built on it): IS is the current-sense output, often typed input.
-    (re.compile(r"BTS79\d\d|BTN79\d\d|IBT-?2"), {"IS"}),
-    # DRV8833: every logic input but nSLEEP has a 150 kOhm pull-down (an unused bridge coasts). BQ24072/4: ITERM and
-    # TMR left open select the default termination current and timers. ATmega48-328 ADC6/ADC7 (TQFP/QFN) are
-    # analog-only, with no digital input buffer to float.
-    (re.compile(r"DRV8833"), {"AIN1", "AIN2", "BIN1", "BIN2"}), (re.compile(r"BQ2407[24]"), {"ITERM", "TMR"}),
-    (re.compile(r"ATMEGA(?:48|88|168|328)"), {"ADC6", "ADC7"}),
-    # MCP2515 TXnRTS have internal pull-ups; SHT3x nRESET has one and Sensirion says leave it floating if unused;
-    # SPX3819 BYP is an optional noise-bypass capacitor pin.
-    (re.compile(r"MCP2515"), {"TX0RTS", "TX1RTS", "TX2RTS"}), (re.compile(r"SHT3\d"), {"RESET", "NRESET"}),
-    (re.compile(r"SPX3819"), {"BYP"}),
-)
+# Input pins that may float on a part family live in part_facts.PART_FACTS, each with its datasheet source.
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
 # float whatever type the symbol gives the pin. RESET is left out: MCU reset pins often have internal pull-ups.
@@ -1126,6 +1089,15 @@ def _repeats_pin_name(net: str, pin: Pin) -> bool:
         _PORT_NAME.fullmatch(token) and alias(token) == alias(label) for token in tokens)
 
 
+def _label_names_pin(net: str, pin: Pin) -> bool:
+    """The label names the pin's own function (RUN on RUN, Reset on RESET_N, Safe on SAFEBOOT_N), not another
+    signal (DTS on CTS): a label for another signal suggests a connection that was meant to be made."""
+    label = {t for t in re.split(r"[^A-Z0-9]+", net_label(net).upper()) if len(t) >= 2}
+    name = {t for t in re.split(r"[^A-Z0-9]+", re.sub(r"[~{}]", "", pin.name.upper())) if len(t) >= 2}
+    return any(a == b or (min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a)))
+               for a in label for b in name)
+
+
 # Template labels on a connector pin that only name the header pin's function (Raspberry Pi 40-pin header etc.).
 _R6_STANDARD_LABEL = re.compile(
     r"\d{1,2}|GPIO_?\d*|IO_?\d+|[DA]\d{1,2}|P[A-K]?\d{1,3}|ID_S(?:[DC]L?|DA)|[TR]XD?\d?|SDA\d?|SCL\d?|SCLK|SCK|MOSI|MISO|CE\d|CS\d?"
@@ -1170,6 +1142,9 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         if _repeats_pin_name(net, pin):
             continue  # a label that only echoes the pin's own GPIO/port name documents an unused pin
+        if (design.kind[comp.reference] in {"ic", "module"} and pin_fact(_part_text(comp), pin.name)
+                and _label_names_pin(net, pin)):
+            continue  # the datasheet lets this pin stay unconnected and the label only names the pin
         plugin = design.kind[comp.reference] == "module" and bool(
             _PLUGIN_BOARD.search(f"{comp.value} {comp.footprint.split(':', 1)[-1]}".upper()))
         if (design.kind[comp.reference] == "connector" or plugin) and _r6_documentation_label(net, pin):
@@ -1433,6 +1408,12 @@ def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Findi
     return findings
 
 
+def _part_text(comp: Component) -> str:
+    """Value, MPN and footprint name, upper case: what part_facts patterns match. The part number may be only in
+    the footprint name (Value "~", footprint "ICM7555-PDIP")."""
+    return f"{comp.value} {mpn_of(comp) or ''} {comp.footprint.split(':', 1)[-1]}".upper()
+
+
 def _not_built(comp: Component) -> bool:
     """Unfitted (DNP) or kept off the PCB (exclude_from_board): the symbol is not a part on the built board."""
     return comp.dnp or "exclude_from_board" in comp.fields
@@ -1450,9 +1431,8 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         if _PROTECTION_VALUE.search(text) or _LED_PART.search(text) or _not_built(ic):
             continue
         family = f"{ic.value} {mpn_of(ic) or ''}".upper()
-        # The part number may be only in the footprint name (Value "~", footprint "ICM7555-PDIP").
-        part_text = f"{family} {ic.footprint.split(':', 1)[-1].upper()}"
-        open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(part_text) for name in names}
+        part_text = _part_text(ic)
+        open_ok = open_ok_names(part_text)
         # An op-amp's unused section: a no-connect flag does not make its inputs safe to float (they pick up
         # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
         opamp = bool(_OPAMP_PART.search(family))

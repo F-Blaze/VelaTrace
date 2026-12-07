@@ -505,3 +505,48 @@ def test_usbc_sideband_and_debug_or_flag_pins_may_stay_open():
     assert [f.refs for f in rules(design(chip("IN+")), "pin")] == [("U1",)]
     for name in ("SWCLK", "PA13-SWDIO", "DRDY", "INT1"):
         assert rules(design(chip(name)), "pin") == []
+
+
+# --- part facts (part_facts.PART_FACTS) -------------------------------------------------
+
+def test_part_facts_entries_cite_a_source_and_use_known_kinds():
+    from velatrace.part_facts import KINDS, PART_FACTS
+    for fact in PART_FACTS:
+        assert fact.kind in KINDS and fact.pins and len(fact.source) > 20, fact.part.pattern
+
+
+def _open_input_chip(value, pin_name, footprint="Package_SO:SOIC-16"):
+    return part("U1", value, footprint, ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
+
+
+@pytest.mark.parametrize("value,name", [
+    ("TPS5430DDAR", "ENA"), ("TPS54331DR", "EN"), ("LM2596S-5.0", "ON/~{OFF}"), ("MP1584EN", "EN"),
+    ("ATmega328P-AU", "PC6/~{RESET}"), ("ATtiny85-20SU", "PB5/~{RESET}"), ("FT232RL", "OSCI"), ("FT232RL", "~{RESET}"),
+    ("CH340C", "XI"), ("DS3231M", "~{RST}"), ("A4988", "MS1"), ("DRV8825PWP", "~{ENBL}"), ("TB6612FNG", "PWMA"),
+    ("AM26LS33ACDR", "A2"), ("W5500", "PMODE0"), ("SC0914(13)", "RUN"),
+    ("AP22811", "FLG"), ("OPA462", "Status_Flag")])
+def test_inputs_the_part_facts_allow_open_stay_quiet(value, name):  # internal pull, open-ok, output, not bonded
+    assert rules(design(_open_input_chip(value, name)), "pin") == []
+
+
+@pytest.mark.parametrize("value,name", [
+    ("TB6612FNG", "STBY"),  # internal pull-down: open = standby, the driver never runs
+    ("LM2576T-5.0", "ON/~{OFF}"),  # 'must not be left open'
+    ("TPS54202H", "EN"),  # the H variant has an EN pull-down
+    ("MAX98357A", "SD_MODE"),  # open = shutdown
+    ("CH340G", "XI"),  # needs its crystal
+    ("FT232RL", "TXD_IN")])  # a pin the facts do not list
+def test_inputs_the_part_facts_do_not_cover_still_report(value, name):
+    assert [f.refs for f in rules(design(_open_input_chip(value, name)), "pin")] == [("U1",)]
+
+
+def test_single_pin_label_on_a_pin_the_part_facts_allow_open():
+    def mcu(net, pin_name, value="RP2040"):
+        return part("U1", value, "Package_DFN_QFN:QFN-56", ("1", "+3V3", "IOVDD", "power_in"),
+                    ("2", "GND", "GND", "power_in"), ("26", net, pin_name, "input"))
+    assert rules(design(mcu("/RUN", "RUN"), cap()), "net.single_pin") == []  # RUN has an internal pull-up
+    # A label naming another signal on such a pin still reads as a connection that was meant to be made.
+    found = rules(design(mcu("DTS", "~{CTS}", "CP2102N-A02-GQFN24"), cap()), "net.single_pin")
+    assert [f.nets for f in found] == [("DTS",)]
+    assert [f.nets for f in rules(design(mcu("/RESET", "RESET"), cap()), "net.single_pin")] == [("/RESET",)]
