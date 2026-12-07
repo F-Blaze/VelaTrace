@@ -104,8 +104,8 @@ class PlaneGapTests(unittest.TestCase):   # issue #62
     def test_gap_is_reported_with_its_length(self):
         found = check_return_plane(snap(usb_over(FilledZone("GND", "In1.Cu", ((-1, 0), (10, 0), (10, 10), (-1, 10))),
                                                  FilledZone("GND", "In1.Cu", ((30, 0), (41, 0), (41, 10), (30, 10))))))
-        self.assertEqual([f.nets for f in found], [("USB_D+",), ("USB_D-",)])
-        self.assertIn("runs 20.0 mm", found[0].title)
+        self.assertEqual([f.nets for f in found], [("USB_D+", "USB_D-")])   # one finding per pair
+        self.assertIn("USB_D+ / USB_D- (usb) run 20.0 mm", found[0].title)
         self.assertIn("10.25, 5.00 mm", found[0].evidence)
 
     def test_bridged_hole_under_one_line(self):
@@ -126,7 +126,7 @@ class PlaneGapTests(unittest.TestCase):   # issue #62
         gap = usb_over(FilledZone("GND", "In1.Cu", ((-1, 0), (10, 0), (10, 10), (-1, 10))))
         connector = hs_part("J1", "USB4105", "Connector_USB:USB_C", {"A6": "USB_D+", "A7": "USB_D-"})
         base = snap(gap, connector)
-        self.assertEqual(len(check_return_plane(base)), 2)
+        self.assertEqual(len(check_return_plane(base)), 1)
         stale = _replace(base, copper=_replace(base.copper, unfilled_nets=frozenset({"GND"})))
         self.assertEqual(check_return_plane(stale), [])
 
@@ -143,10 +143,10 @@ class PlaneGapTests(unittest.TestCase):   # issue #62
         charger = hs_part("U1", "BQ25792RQMR1", "Texas_RQM0029A_VQFN-HR-28", {"6": "USB_D+", "7": "USB_D-"})
         esd = hs_part("D1", "USBLC6-2SC6", "Package_TO_SOT_SMD:SOT-23-6", {"1": "USB_D+", "3": "USB_D-"})
         self.assertEqual(check_return_plane(snap(gap, connector, charger, esd)), [])
-        self.assertEqual(len(check_return_plane(snap(gap, connector))), 2)             # no IC: still a pair
+        self.assertEqual(len(check_return_plane(snap(gap, connector))), 1)             # no IC: still a pair
         # The same pair reaching an MCU as well is a data pair, whatever else is on it.
         hub = hs_part("U2", "USB2514B", "Package_DFN_QFN:QFN-36", {"13": "USB_D-", "14": "USB_D+"})  # high-speed
-        self.assertEqual(len(check_return_plane(snap(gap, connector, charger, hub))), 2)
+        self.assertEqual(len(check_return_plane(snap(gap, connector, charger, hub))), 1)
         # Full-speed-only USB (12 Mbit/s) works without a plane under it: not reported, however long the gap.
         mcu = hs_part("U2", "ESP32-S3", "RF_Module:ESP32-S3-WROOM-1", {"13": "USB_D-", "14": "USB_D+"})
         self.assertEqual(check_return_plane(snap(gap, connector, mcu)), [])
@@ -161,7 +161,7 @@ class PlaneGapTests(unittest.TestCase):   # issue #62
         antenna = hs_part("A1", "PCB loop 40x40", "NFC_PCB_Loop_40x40_4T", {"1": "LOOP_A", "2": "RF_OUT"})
         match = hs_part("R27", "2.7R", "Resistor_SMD:R_1206_3216Metric", {"1": "RF_P", "2": "LOOP_A"})
         shunt = hs_part("C36", "100pF", "Capacitor_SMD:C_0805_2012Metric", {"1": "RF_P", "2": "GND"})
-        self.assertEqual(len(check_return_plane(snap(gap, shunt, match))), 2)          # no antenna: a gap is a gap
+        self.assertEqual(len(check_return_plane(snap(gap, shunt, match))), 2)          # no antenna: a gap is a gap (two nets, not a pair)
         self.assertEqual(check_return_plane(snap(gap, antenna, match, shunt)), [])      # RF_OUT on the antenna, RF_P via R27
 
 

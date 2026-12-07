@@ -166,3 +166,11 @@ def test_more_full_speed_only_usb_devices_are_quiet():
     for value in ("nRF52840-QIAA", "STM32WB55CG", "MCP2200", "FT201XS", "TPS25751D", "PIC32MX270F256B", "MKL26Z64"):
         fs = hs_part("U2", value, "Package_QFP:LQFP-48", {"32": "USB_D-", "33": "USB_D+"})
         assert ids(hs_adapter_board(connector, fs)) == [], value
+
+
+def test_connector_named_usb1_is_not_the_chip_and_a_module_named_otherwise_is():
+    connector = hs_part("USB1", "HRO-TYPE-C-31-M-12", "HRO-TYPE-C-31-M-12", {"6": "USB_D+", "7": "USB_D-"})
+    mcu = hs_part("U1", "ATmega32U4-A", "Package_QFP:TQFP-44", {"4": "USB_D+", "3": "USB_D-"})
+    module = hs_part("ESP32-S3-1", "ESP32-S3-WROOM-1", "RF_Module:ESP32-S3-WROOM-1U", {"14": "USB_D+", "13": "USB_D-"})
+    assert ids(hs_adapter_board(connector, mcu)) == []
+    assert ids(hs_adapter_board(connector, module)) == []

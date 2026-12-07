@@ -1916,8 +1916,9 @@ def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
             else:
                 continue
             passed.add(comp.reference)
-    chips = [comp for comp in snapshot.components if comp.reference.upper().startswith(("U", "IC"))
-             and comp.reference not in passed and any(pin.net in nets for pin in comp.pins)]
+    # The chips at the end, by kind: a connector named USB1 is not one; a module named ESP32-S3-1 is.
+    chips = [comp for comp in snapshot.components if comp.reference not in passed and any(pin.net in nets for pin in comp.pins)
+             and (part_kind(comp) in {"ic", "module"} or _FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper()))]
     return bool(chips) and all(_FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper())
                                or _stm32_fs_pins(comp, nets) for comp in chips)
 
@@ -2176,13 +2177,17 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
         for length, start in _gaps(seg, polygons, holes[seg.net]) if polygons else ():
             gaps[seg.net].append((seg.layer, refs, length, start))
     findings = []
-    for net, rows in sorted(gaps.items()):
-        total = sum(row[2] for row in rows)
+    units = _pair_units(copper)
+    for group in sorted({units.get(net, (net,)) for net in gaps}):
+        here = [net for net in group if net in gaps]
+        rows = [row for net in here for row in gaps[net]]
+        total = max(sum(row[2] for row in gaps[net]) for net in here)
         layer, refs, longest, (x, y) = max(rows, key=lambda row: row[2])
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
-            f"{net_label(net) or net} ({nets[net]}) runs {total:.1f} mm with no reference fill under it",
-            nets=(net,),
+            f"{_label(here)} ({nets[here[0]]}) {'run' if len(here) > 1 else 'runs'} {total:.1f} mm with no "
+            f"reference fill under {'them' if len(here) > 1 else 'it'}",
+            nets=tuple(here),
             evidence=f"{len(rows)} stretch{'es' if len(rows) > 1 else ''} longer than {GAP_MM:g} mm "
                      f"{'have' if len(rows) > 1 else 'has'} no ground/supply fill on "
                      f"{', '.join(sorted(refs, key=copper.layers.index))} under it; the longest, "
@@ -2191,12 +2196,15 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
                      "rate is not known.",
             fix="Extend the ground pour under the whole route, or move the line over solid copper. If it "
                 "must cross a split between two planes, add a stitching capacitor across it next to the line."))
-    for net, layers in sorted(lengths.items()):
-        shown = ", ".join(f"{layer} {length:.1f} mm" for layer, length in sorted(layers.items()))
+    for group in sorted({units.get(net, (net,)) for net in lengths}):
+        here = [net for net in group if net in lengths]
+        shown = "; ".join(f"{net_label(net) or net}: " + ", ".join(f"{layer} {length:.1f} mm" for layer, length
+                                                                    in sorted(lengths[net].items())) for net in here)
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
-            f"{net_label(net) or net} ({nets[net]}) has no reference plane under it",
-            nets=(net,),
+            f"{_label(here)} ({nets[here[0]]}) {'have' if len(here) > 1 else 'has'} no reference plane under "
+            f"{'them' if len(here) > 1 else 'it'}",
+            nets=tuple(here),
             evidence=f"Routed on {shown}. No layer of this board was judged a solid ground/supply plane "
                      "(an inner power layer, or a ground/supply fill covering half the board), so the "
                      f"return current has no defined path. {_STALE_FILL} Estimate from net names; "
@@ -2204,6 +2212,17 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
             fix="Give the line a solid ground reference: a ground pour on the adjacent layer under its "
                 "whole route (on a 2-layer board, the other side), or move it next to a plane layer."))
     return findings
+
+
+def _pair_units(copper) -> dict[str, tuple[str, ...]]:
+    """net -> (positive, negative) for both lines of each likely differential pair: reported as one finding."""
+    from .copper import find_high_speed   # copper imports this module
+    pairs = find_high_speed({seg.net for seg in copper.segments if seg.net}, copper.net_classes).pairs
+    return {net: tuple(pair) for pair in pairs for net in pair}
+
+
+def _label(nets) -> str:
+    return " / ".join(net_label(net) or net for net in nets)
 
 
 def _references(copper, layer: str) -> frozenset[str]:
@@ -2265,7 +2284,8 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     positioned = any(points for _, points in caps)
     cache: dict = {}
     findings = []
-    places: dict[tuple[str, str, str], list] = defaultdict(list)   # one finding per net and kind
+    places: dict[tuple[tuple[str, ...], str, str], list] = defaultdict(list)   # one finding per pair (or net) and kind
+    units = _pair_units(copper)
     for via in copper.vias:
         if via.net not in nets:
             continue
@@ -2278,14 +2298,15 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         planes = sorted(frozenset.union(*refs), key=copper.layers.index)
         plane_nets = {net for net in (_fill_net(copper, plane, via.position, cache) for plane in planes) if net}
         at = f"{via.position[0]:.2f}, {via.position[1]:.2f} mm"
+        label = net_label(via.net) or via.net
         hops = " to ".join(sorted(layers, key=copper.layers.index))
         if len(plane_nets) > 1:
             if not positioned or any(pair <= plane_nets and any(dist(p, via.position) <= STITCH_CAP_MM
                                                                 for p in points) for pair, points in caps):
                 continue
             shown = " and ".join(sorted(plane_nets))
-            places[(via.net, "split", shown)].append((at, f"via {hops} at {at}: the layers reference "
-                                                          f"{', '.join(planes)} ({shown})"))
+            places[(units.get(via.net, (via.net,)), "split", shown)].append(
+                (at, f"{label} via {hops} at {at}: the layers reference {', '.join(planes)} ({shown})", via.net))
             continue
         near = [other for other in copper.vias if other is not via and set(planes) <= set(other.layers)
                 and (other.net in plane_nets if plane_nets else is_ground(other.net))
@@ -2293,26 +2314,30 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         if near:
             continue
         shown = next(iter(plane_nets)) if plane_nets else "ground"
-        places[(via.net, "via", shown)].append((at, f"via {hops} at {at}: from a layer referenced to {planes[0]} "
-                                                    f"to one referenced to {planes[-1]}"))
-    for (net, kind, shown), rows in places.items():
-        label = net_label(net) or net
+        places[(units.get(via.net, (via.net,)), "via", shown)].append(
+            (at, f"{label} via {hops} at {at}: from a layer referenced to {planes[0]} to one referenced to "
+                 f"{planes[-1]}", via.net))
+    for (group, kind, shown), rows in places.items():
+        here = tuple(net for net in group if any(row[2] == net for row in rows))
+        label, net = _label(here), here
         where = rows[0][0] if len(rows) == 1 else f"{len(rows)} places"
-        listed = "; ".join(text for _, text in rows[:4]) + ("; ..." if len(rows) > 4 else "")
+        listed = "; ".join(text for _, text, _ in rows[:4]) + ("; ..." if len(rows) > 4 else "")
         if kind == "split":
             findings.append(Finding(
-                "hs.return.via", Severity.WARNING, f"{label} changes reference from {shown} at {where}",
-                nets=(net,),
-                evidence=f"{listed[0].upper()}{listed[1:]}. A ground via cannot carry the return between different "
+                "hs.return.via", Severity.WARNING,
+                f"{label} {'change' if len(here) > 1 else 'changes'} reference from {shown} at {where}",
+                nets=net,
+                evidence=f"{listed}. A ground via cannot carry the return between different "
                          f"nets, and no capacitor between {shown} is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} "
                          "Estimate; the data rate is not known.",
                 fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to each via, or keep the "
                     "line on layers that reference the same plane."))
         else:
             findings.append(Finding(
-                "hs.return.via", Severity.WARNING, f"{label} changes layers with no {shown} via nearby at {where}",
-                nets=(net,),
-                evidence=f"{listed[0].upper()}{listed[1:]}. No {shown} via joining those planes is within "
+                "hs.return.via", Severity.WARNING,
+                f"{label} {'change' if len(here) > 1 else 'changes'} layers with no {shown} via nearby at {where}",
+                nets=net,
+                evidence=f"{listed}. No {shown} via joining those planes is within "
                          f"{RETURN_VIA_MM:g} mm, so the return current detours to the nearest one. {_STALE_FILL} "
                          "Estimate; the data rate is not known.",
                 fix=f"Place a {shown} via right next to each signal via (one per via, or one shared by a pair)."))
