@@ -1,4 +1,5 @@
 """Footprint lookup: identification, EasyEDA and DigiKey fetches, caches, pacing. Fake transports only."""
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -532,3 +533,17 @@ def test_same_parts_share_one_question_and_questions_stop_at_the_cap(tmp_path):
     assert all(lookup.targets[f"SW{i}"] == "C65114" for i in range(1, 60))
     late = [ref for ref, (_, why) in lookup.unchecked.items() if "asked about per run" in why]
     assert len(late) == 19 - (part_lookup.MAX_QUESTIONS - 1)
+
+
+def test_connector_numbering_differences_are_not_reported_but_ic_ones_are(tmp_path):
+    from velatrace.easyeda import RealPad, RealPart
+    order = {1: "2", 2: "1"}                       # pins 1 and 2 swapped
+    swapped = RealPart("C1", "part", "pkg", tuple(RealPad(order.get(n, str(n)), 0.0, 2.54 * (n - 1), True, 1.0)
+                                                  for n in range(1, 7)))
+    for ref, value, expected in (("J1", "Conn_01x06", []), ("U1", "CH340C", ["fit.pin_order"])):
+        comp = part(ref, value=value, fields={"LCSC": "C1"}, footprint="Lib:Custom_6pin")   # not a generic header
+        board = snapshot(replace(comp, pins=tuple(replace(pin, net=f"N{pin.number}") for pin in comp.pins)))
+        lookup = PartLookup(board, tmp_path / ref)
+        lookup.identify()
+        lookup.parts = {ref: swapped}
+        assert [f.rule for f in lookup.provider()(board) if f.rule != "fit.unverified"] == expected, ref

@@ -24,7 +24,7 @@ from .bom import _ref_key, lcsc_code, mpn_of
 from .easyeda import RealPad, RealPart, _text, parse_component
 from .errors import VelaTraceError
 from .findings import Finding, Severity
-from .audit_rules import tick
+from .audit_rules import part_kind, tick
 from .footprint_fit import compare, fit3_generic_header, fit_candidates, kicad_pads, pad_names, pad_nets
 from .jlc_http import JlcNetError, request
 from .models import DesignSnapshot
@@ -488,6 +488,10 @@ class PartLookup:
                 if ref in by_ref:
                     for item in compare(ref, kicad_pads(by_ref[ref]), part, pad_nets(by_ref[ref]),
                                         fit3_generic_header(by_ref[ref]), pad_names(by_ref[ref])):
+                        # Connector and switch pin numbers are each library's own convention: when the pads
+                        # line up, a different numbering is not a wiring mistake.
+                        if item.rule == "fit.pin_order" and part_kind(by_ref[ref]) in {"connector", "switch"}:
+                            continue
                         found.append(replace(item, evidence=item.evidence + " Source: DigiKey.")
                                      if part.source == "digikey" else item)
             if self.unchecked:
