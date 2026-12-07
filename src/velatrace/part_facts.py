@@ -64,8 +64,9 @@ PART_FACTS: tuple[PartFact, ...] = (
           {f"{p}{n}" for p in ("I", "IN", "") for n in range(1, 9)} | {f"{n}B" for n in range(1, 9)}, "pull-down",
           "TI ULN2003A / Toshiba TBD62783 datasheets: each input has an internal resistor to ground"),
     _fact(r"CP2102N", {"RSTB", "RST"}, "pull-up", "Silicon Labs CP2102N datasheet: RSTb has an internal pull-up"),
-    _fact(r"ESP32-WRO(?:OM|VER)", {"VP", "VN"}, "open-ok",
-          "Espressif ESP32-WROOM/WROVER datasheets: SENSOR_VP/VN (GPIO36/39) are input-only GPIOs"),
+    _fact(r"ESP32-WRO(?:OM|VER)", {"VP", "VN", "I34", "I35", "I36", "I39", "GPI34", "GPI35", "GPI36", "GPI39"}, "open-ok",
+          "Espressif ESP32-WROOM/WROVER datasheets, pin definitions: SENSOR_VP/VN (GPIO36/39) and GPIO34/35 are "
+          "input-only GPIOs, spare ones may stay open like any unused GPIO"),
     _fact(r"RTL8201", {"TXD2", "TXD3"}, "pull-down", "Realtek RTL8201 datasheet: TXD2/TXD3 (MII only) have pull-downs"),
     _fact(r"BTS79\d\d|BTN79\d\d|IBT-?2", {"IS"}, "output", "Infineon BTS7960 datasheet: IS is the current-sense output"),
     _fact(r"DRV8833", {"AIN1", "AIN2", "BIN1", "BIN2"}, "pull-down",
@@ -81,7 +82,7 @@ PART_FACTS: tuple[PartFact, ...] = (
     _fact(r"SPX3819", {"BYP"}, "open-ok", "MaxLinear SPX3819 datasheet: BYP is an optional noise-bypass capacitor pin"),
     # --- added 2026-12 (part-facts database); each checked against the cited document ---
     # Regulator enables that float to "on" (an always-on rail needs no connection).
-    _fact(r"TPS54(?:3[01]|50|10)(?!\d)", {"ENA"}, "pull-up",
+    _fact(r"TPS54(?:3[01]|50|10)(?!\d)", {"ENA", "EN"}, "pull-up",  # some symbols name ENA "EN"
           "TI TPS5430/31 SLVS632K, TPS5450 SLVS757E, TPS5410 SLVS675E, pin functions: 'Float the pin to enable'"),
     _fact(r"TPS54[35]31(?!\d)", {"EN"}, "pull-up",
           "TI TPS54331 SLVS839H / TPS54531 SLVSBI5B, Enable: 'internal pull-up current source ... operating when EN "

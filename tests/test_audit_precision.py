@@ -521,7 +521,7 @@ def _open_input_chip(value, pin_name, footprint="Package_SO:SOIC-16"):
 
 
 @pytest.mark.parametrize("value,name", [
-    ("TPS5430DDAR", "ENA"), ("TPS54331DR", "EN"), ("LM2596S-5.0", "ON/~{OFF}"), ("MP1584EN", "EN"),
+    ("TPS5430DDAR", "ENA"), ("TPS5430DDAR", "EN"), ("ESP32-WROOM-32E", "I34"), ("TPS54331DR", "EN"), ("LM2596S-5.0", "ON/~{OFF}"), ("MP1584EN", "EN"),
     ("ATmega328P-AU", "PC6/~{RESET}"), ("ATtiny85-20SU", "PB5/~{RESET}"), ("FT232RL", "OSCI"), ("FT232RL", "~{RESET}"),
     ("CH340C", "XI"), ("DS3231M", "~{RST}"), ("A4988", "MS1"), ("DRV8825PWP", "~{ENBL}"), ("TB6612FNG", "PWMA"),
     ("AM26LS33ACDR", "A2"), ("W5500", "PMODE0"), ("SC0914(13)", "RUN"),
