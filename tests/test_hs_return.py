@@ -36,7 +36,8 @@ def four_layer(*extra_vias, in2_net="GND"):
     kinds = {"F.Cu": "microstrip", "In1.Cu": "plane", "In2.Cu": "plane", "B.Cu": "microstrip"}
     return BoardCopper(
         FOUR, 1.6,
-        (seg("USB_D+", "F.Cu", (0, 5), (5, 5)), seg("USB_D+", "B.Cu", (5, 5), (15, 5))),
+        (seg("USB_D+", "F.Cu", (0, 5), (5, 5)), seg("USB_D+", "B.Cu", (5, 5), (15, 5)),
+         seg("USB_D-", "F.Cu", (0, 6), (4, 6))),   # its partner line, so USB_D+ is one line of a pair
         (Via("USB_D+", (5, 5), FOUR), *extra_vias),
         (FilledZone("GND", "In1.Cu", SQUARE), FilledZone(in2_net, "In2.Cu", SQUARE)),
         frozenset({"In1.Cu", "In2.Cu"}), {name: model(name, kind) for name, kind in kinds.items()}, {})
@@ -146,10 +147,9 @@ class PlaneGapTests(unittest.TestCase):   # issue #62
         # The same pair reaching an MCU as well is a data pair, whatever else is on it.
         hub = hs_part("U2", "USB2514B", "Package_DFN_QFN:QFN-36", {"13": "USB_D-", "14": "USB_D+"})  # high-speed
         self.assertEqual(len(check_return_plane(snap(gap, connector, charger, hub))), 2)
-        # Full-speed-only USB (12 Mbit/s) is reported only past 15 mm: this 30 mm gap still counts, 12 mm does not.
+        # Full-speed-only USB (12 Mbit/s) works without a plane under it: not reported, however long the gap.
         mcu = hs_part("U2", "ESP32-S3", "RF_Module:ESP32-S3-WROOM-1", {"13": "USB_D-", "14": "USB_D+"})
-        self.assertEqual(len(check_return_plane(snap(gap, connector, mcu))), 2)
-        self.assertEqual(check_return_plane(snap(usb_over(with_hole(14, 26, 0, 10)), connector, mcu)), [])
+        self.assertEqual(check_return_plane(snap(gap, connector, mcu)), [])
 
     def test_chip_select_lines_are_not_return_path_checked(self):
         gap = usb_over(FilledZone("GND", "In1.Cu", ((-1, 0), (10, 0), (10, 10), (-1, 10))), nets=("QSPI_SS", "QSPI_SCLK"))
@@ -231,7 +231,7 @@ def hs2_usb_board(layer_kind="unreferenced", nets=("/U5_IO2", "/GPIO20")):
 def hs2_parts(antenna=False):
     parts = [Component("J2", "USB_C", "Connector_USB:USB_C", (Pin("A6", "/U5_IO2", name="D+"),)),
              Component("R34", "22", "Resistor_SMD:R_0603", (Pin("1", "/U5_IO2"), Pin("2", "/GPIO20"))),
-             Component("U1", "ESP32-S3", "Package_DFN_QFN:QFN-56", (Pin("14", "/GPIO20", name="USB_D+"),))]
+             Component("U1", "USB3320C", "Package_DFN_QFN:QFN-32", (Pin("14", "/GPIO20", name="USB_D+"),))]   # HS PHY
     if antenna:
         parts.append(Component("AE1", "Antenna", "RF:Antenna", (Pin("1", "/U5_IO2"),)))
     return parts
@@ -338,3 +338,21 @@ class SlowNamesTests(unittest.TestCase):
         usb = NetClassInfo("USB")
         copper = replace(two_layer("unreferenced", "+5V_USB"), net_classes={"+5V_USB": usb})
         self.assertEqual(_fast_nets(snap(copper)), {})
+
+
+class ReturnViaScopeTests(unittest.TestCase):
+    def test_single_ended_sd_lines_and_ethernet_pairs_are_not_return_via_checked(self):
+        for net, partner in (("SD_CLK", None), ("ETH_TX_P", "ETH_TX_N")):
+            copper = four_layer()
+            renamed = tuple(replace(item, net=net) if item.net == "USB_D+" else item for item in copper.segments)
+            renamed = tuple(replace(item, net=partner) if item.net == "USB_D-" and partner else item for item in renamed
+                            if item.net != "USB_D-" or partner)
+            copper = replace(copper, segments=renamed, vias=(Via(net, (5, 5), FOUR),))
+            self.assertEqual(check_return_vias(snap(copper)), [], net)
+
+
+class FullSpeedPinNameTests(unittest.TestCase):
+    def test_a_full_speed_chip_found_by_pin_names_is_quiet(self):
+        parts = hs2_parts()
+        parts[2] = Component("U1", "ESP32-S3", "Package_DFN_QFN:QFN-56", (Pin("14", "/GPIO20", name="USB_D+"),))
+        self.assertEqual(check_return_plane(snap(hs2_usb_board(), *parts)), [])

@@ -1891,10 +1891,11 @@ def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
     """The pair reaches ICs, and every IC on it is a full-speed-only USB device. The signal is
     followed through series resistors of up to 100 Ω, common-mode chokes and ESD arrays (by name,
     or any grounded U part of at most 6 pins and 4 signal nets): those are not the chip at the end.
-    Only USB lines qualify: named USB/D+/D-/DP/DM, or reaching a USB connector."""
+    Only USB lines qualify: named USB/D+/D-/DP/DM, reaching a USB connector, or on a pin named like one."""
     nets = {p, n}
     if not (any(_USB_LINE.search(net.rsplit("/", 1)[-1].upper()) for net in nets) or any(
-            part_kind(comp) == "connector" and "USB" in f"{comp.value} {comp.footprint}".upper() and comp.nets & nets
+            (part_kind(comp) == "connector" and "USB" in f"{comp.value} {comp.footprint}".upper() and comp.nets & nets)
+            or any(pin.net in nets and _USB_PIN.search(pin.name) for pin in comp.pins)   # /GPIO20 on a USB_D+ pin
             for comp in snapshot.components)):
         return False
     passed: set[str] = set()
@@ -1990,8 +1991,6 @@ def check_pair_vias(snapshot: DesignSnapshot) -> list[Finding]:
 # A stretch of fast route this long with no reference fill under it is reported. Shorter breaks
 # (a pour cut around pads and vias near a chip) were judged harmless in every bench ruling (2026-11-05).
 GAP_MM = 8.0
-# Full-speed USB (12 Mbit/s, several-ns edges) is reported only over a longer unreferenced stretch.
-FULL_SPEED_GAP_MM = 15.0
 #                          (issue #62's rule of thumb, not measured)
 GAP_STEP_MM = 0.5        # sample spacing along a track for the fill check
 VIA_HOLE_MM = 0.5        # samples this close to one of the net's own vias sit in its antipad: skipped
@@ -2148,8 +2147,9 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
     if any(is_ground(net) or is_supply_name(net) for net in copper.unfilled_nets):
         return []  # a ground/supply zone was saved unfilled: where the planes reach is unknown
     antennas = _antenna_nets(snapshot)
-    nets = {net: guess for net, guess in _fast_nets(snapshot).items() if net not in antennas}
-    full_speed = {net for net in nets if _full_speed_usb(snapshot, net, net)}
+    # Full-speed USB (12 Mbit/s, several-ns edges) works without a plane under it: not reported.
+    nets = {net: guess for net, guess in _fast_nets(snapshot).items()
+            if net not in antennas and not _full_speed_usb(snapshot, net, net)}
     fills: dict[str, list] = defaultdict(list)
     for zone in copper.zones:
         if is_ground(zone.net) or is_supply_name(zone.net):
@@ -2160,7 +2160,6 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
         holes[via.net].append(via.position)
     lengths: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     gaps: dict[str, list] = defaultdict(list)
-    uncovered: dict[str, float] = defaultdict(float)  # full-speed nets: all unreferenced length, any stretch
     for seg in copper.segments:
         tick()
         model = copper.models.get(seg.layer)
@@ -2176,12 +2175,8 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
         polygons = [polygon for ref in refs for polygon in fills.get(ref, ())]
         for length, start in _gaps(seg, polygons, holes[seg.net]) if polygons else ():
             gaps[seg.net].append((seg.layer, refs, length, start))
-        if seg.net in full_speed and polygons:
-            uncovered[seg.net] += sum(length for length, _ in _gaps(seg, polygons, holes[seg.net], 0.0))
     findings = []
     for net, rows in sorted(gaps.items()):
-        if net in full_speed and uncovered[net] <= FULL_SPEED_GAP_MM:
-            continue  # full-speed USB: only a long total stretch without a reference matters
         total = sum(row[2] for row in rows)
         layer, refs, longest, (x, y) = max(rows, key=lambda row: row[2])
         findings.append(Finding(
@@ -2197,8 +2192,6 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
             fix="Extend the ground pour under the whole route, or move the line over solid copper. If it "
                 "must cross a split between two planes, add a stitching capacitor across it next to the line."))
     for net, layers in sorted(lengths.items()):
-        if net in full_speed and sum(layers.values()) <= FULL_SPEED_GAP_MM:
-            continue
         shown = ", ".join(f"{layer} {length:.1f} mm" for layer, length in sorted(layers.items()))
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
@@ -2254,8 +2247,14 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     copper = snapshot.copper
     if copper is None or not copper.planes:
         return []
-    # Full-speed USB (12 Mbit/s) does not notice a return via a few mm further away.
-    nets = {net: guess for net, guess in _fast_nets(snapshot).items() if not _full_speed_usb(snapshot, net, net)}
+    # Only lines whose edges are fast enough for a via's return detour to matter: differential pairs (USB high
+    # speed, HDMI, PCIe, MIPI ...) and RF. Not full-speed USB (12 Mbit/s), Ethernet line pairs (125 MBd behind
+    # magnetics), SD/QSPI buses or single-ended clocks: nanosecond edges do not notice a few mm of detour.
+    from .copper import find_high_speed   # copper imports this module
+    paired = {net for pair in find_high_speed({seg.net for seg in copper.segments if seg.net},
+                                              copper.net_classes).pairs for net in pair}
+    nets = {net: guess for net, guess in _fast_nets(snapshot).items()
+            if (net in paired or guess == "rf") and guess != "ethernet" and not _full_speed_usb(snapshot, net, net)}
     ends: dict[str, list] = defaultdict(list)
     for seg in copper.segments:
         if seg.net in nets:
