@@ -149,15 +149,15 @@ def test_no_hit_asks_for_a_part_number(tmp_path):
     def ask(ref, prompt):
         prompts.append((ref, prompt))
         return next(answers)
-    lookup = lookup_for(part("J1"), part("J2"), part("J3"), part("J4"), tmp_path=tmp_path,
-                        path=tmp_path / "a.kicad_pcb", catalogue=catalogue, ask=ask)
+    distinct = [part(f"J{i}", value=f"Conn_01x06_{i}") for i in range(1, 5)]   # one question per distinct part
+    lookup = lookup_for(*distinct, tmp_path=tmp_path, path=tmp_path / "a.kicad_pcb", catalogue=catalogue, ask=ask)
     lookup.identify()
     assert [ref for ref, _ in prompts] == ["J1", "J2", "J3", "J4"] and "J1 (Conn_01x06" in prompts[0][1]
     assert lookup.targets == {"J1": "C65114", "J2": "C2040"}
     assert lookup.unchecked["J3"][0] == "skipped" and lookup.unchecked["J4"][0] == "not found"
     # skips and good answers are remembered; an answer nobody can use is asked again next time
-    again = lookup_for(part("J1"), part("J2"), part("J3"), part("J4"), tmp_path=tmp_path,
-                       path=tmp_path / "a.kicad_pcb", catalogue=catalogue, ask=lambda ref, prompt: None)
+    again = lookup_for(*distinct, tmp_path=tmp_path, path=tmp_path / "a.kicad_pcb", catalogue=catalogue,
+                       ask=lambda ref, prompt: None)
     again.identify()
     assert again.targets == lookup.targets and again.unchecked["J3"][0] == "skipped"
     assert again.unchecked["J4"][0] == "skipped"        # this time the user pressed Skip
@@ -489,7 +489,7 @@ def test_malformed_digikey_answers_are_failures_not_crashes(tmp_path):
 
 def test_unverified_parts_are_one_info_finding_and_the_summary_counts_them(tmp_path):
     board = snapshot(part("J1", fields={"LCSC": "C65114"}), part("J2", fields={"LCSC": "C404"}),
-                     part("J3"), part("J4"), part("J5", fields={"LCSC": "C5"}))
+                     part("J3", value="A"), part("J4", value="B"), part("J5", fields={"LCSC": "C5"}))
     answers = {"J3": None, "J4": "ZZZ"}
     lookup = PartLookup(board, tmp_path, ask=lambda ref, prompt: answers[ref])
     lookup.identify()
@@ -517,3 +517,18 @@ def test_no_new_lookup_starts_after_the_time_limit(tmp_path):
     assert len(net.urls("easyeda.com")) == 3
     late = [ref for ref, (_, why) in lookup.unchecked.items() if "time limit" in why]
     assert late == ["J4", "J5"]
+
+
+def test_same_parts_share_one_question_and_questions_stop_at_the_cap(tmp_path):
+    prompts = []
+    def ask(ref, prompt):
+        prompts.append(ref)
+        return "C65114"
+    switches = [part(f"SW{i}", value="MX") for i in range(1, 60)]          # 59 identical key switches
+    others = [part(f"U{i}", value=f"chip{i}") for i in range(1, 20)]       # 19 different chips
+    lookup = lookup_for(*switches, *others, tmp_path=tmp_path, ask=ask)
+    lookup.identify()
+    assert prompts[0] == "SW1" and len(prompts) == part_lookup.MAX_QUESTIONS   # SW1 answers for all 59
+    assert all(lookup.targets[f"SW{i}"] == "C65114" for i in range(1, 60))
+    late = [ref for ref, (_, why) in lookup.unchecked.items() if "asked about per run" in why]
+    assert len(late) == 19 - (part_lookup.MAX_QUESTIONS - 1)

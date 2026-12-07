@@ -1310,6 +1310,8 @@ class MainWindow(QMainWindow):
 
     def run_heavy_checks(self):
         """Re-read the open board with its routed copper and run the slower checks."""
+        if self.audit_snapshot is None or self.worker is not None:   # the button is gated; a shortcut is not
+            return
         prepared = self.prepare_part_lookup()
         if prepared is None:
             return

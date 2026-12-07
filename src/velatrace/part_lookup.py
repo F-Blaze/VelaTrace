@@ -51,6 +51,8 @@ MAX_CACHE = 2000
 MAX_BOARDS = 200
 MAX_CHOICES = 500
 SKIP = "skip"
+NOT_ASKED = "not asked"
+MAX_QUESTIONS = 10   # "which part is this?" questions per run; same value + footprint share one answer
 _CODE = re.compile(r"C\d{1,9}")
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
 # Result groups of the summary, in the order shown.
@@ -245,6 +247,8 @@ class PartLookup:
         self.targets: dict[str, str] = {}               # reference -> LCSC code or "mpn:<number>"
         self.unchecked: dict[str, tuple[str, str]] = {}  # reference -> (category, reason)
         self.parts: dict[str, RealPart] = {}            # reference -> what the real part looks like
+        self.answers: dict[tuple[str, str], str] = {}   # (value, footprint) -> this run's answer for all such parts
+        self.questions = 0
 
     # -- identify (local) --
     def _remember(self, ref: str, key: str) -> None:
@@ -277,19 +281,28 @@ class PartLookup:
             found = self.catalogue.search(term, limit=20)
         if len(found) == 1:
             return found[0].lcsc
-        if found:
+        group = (comp.value.strip().upper(), comp.footprint)
+        if group in self.answers:
+            key = self.answers[group]
+        elif (found or not (self.digikey and term)) and self.questions >= MAX_QUESTIONS:
+            return NOT_ASKED
+        elif found:
+            self.questions += 1
             picked = self.choose(ref, [Option(p.lcsc, f"{p.lcsc} · {p.mpn} · {p.package} · {p.description}"[:160])
                                        for p in found])
             key = picked.key if picked else SKIP
         elif self.digikey and term:   # not on LCSC (as far as we know): DigiKey is asked later
             return "mpn:" + term
         else:
+            self.questions += 1
             text = self.ask(ref, f"{ref} ({comp.value}, {comp.footprint.rsplit(':', 1)[-1]}): which part is "
-                                 "this? Type an LCSC code (C...) or a manufacturer part number.")
+                                 "this? Type an LCSC code (C...) or a manufacturer part number. The answer also "
+                                 "covers the other parts with this value and footprint.")
             if not text or not text.strip():
                 key = SKIP
             elif not (key := self._typed(text)):
                 return None
+        self.answers[group] = key
         self._remember(ref, key)
         return key
 
@@ -298,6 +311,9 @@ class PartLookup:
             key = self._identify(comp)
             if key == SKIP:
                 self.unchecked[comp.reference] = ("skipped", "you skipped it")
+            elif key == NOT_ASKED:
+                self.unchecked[comp.reference] = ("not found", f"no part number; only {MAX_QUESTIONS} parts are "
+                                                               "asked about per run")
             elif key:
                 self.targets[comp.reference] = key
             else:

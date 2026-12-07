@@ -37,8 +37,8 @@ def _pin(fp: Any, pad: Any, bottom: bool) -> Pin:
 
 
 COPPER_UNREAD = "Could not read the board copper; high-speed and copper checks are skipped:"
-# Seconds KiCad gets to send the whole board for the heavy checks (a 20 MB board takes a few).
-COPPER_TIMEOUT_MS = 60_000
+# KiCad gets this long to send the whole board for the heavy checks (14 MB took 13 s on a busy PC; files go to 32 MB).
+COPPER_TIMEOUT_MS = 120_000
 
 
 class KiCadReader:

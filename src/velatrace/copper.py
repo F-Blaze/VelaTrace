@@ -267,7 +267,7 @@ def parse_copper(text: str, net_classes: Mapping[str, NetClassInfo] | None = Non
                 continue
     planes = _planes(layers, kinds, zones, edges)
     try:
-        built = layer_models(layers, thickness_mm, text, {layers.index(name) for name in planes})
+        built = layer_models(layers, thickness_mm, root, {layers.index(name) for name in planes})
         models = {model.name: model for model in built}
     except (ValidationError, ValueError, ZeroDivisionError, IndexError):   # 1-layer or odd stackup
         models = {}
