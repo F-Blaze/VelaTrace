@@ -2,8 +2,8 @@
 
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
-the rules were not tuned on, with at least 20 ruled findings**. Result after eight held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
-beta; the other four stay beta.** Latest numbers: `pin.input_floating` 67-70% (rounds E, F and H), `net.single_pin` 57% (round G; 65% in round E),
+the rules were not tuned on, with at least 20 ruled findings**. Result after nine held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
+beta; the other four stay beta.** Latest numbers: `pin.input_floating` 43% (round I; 67-70% in rounds E, F and H), `net.single_pin` 49% (round I; 57% in round G, 65% in round E),
 `i2c.pullup.missing` 14% and `connector.usbc_cc_missing` 0 of 1 (round C).
 
 ## Method
@@ -30,6 +30,9 @@ beta; the other four stay beta.** Latest numbers: `pin.input_floating` 67-70% (r
     `net.single_pin` fixes found from round E's rulings.
   - Round H: 347 more boards from a third search window (pushed 2022-01 to 2023-05, no owner shared with any
     earlier round). Measures `pin.input_floating` fixes found from round F's rulings; only its findings were ruled.
+  - Round I: 350 more boards (no owner shared with any earlier round). Measures the part-facts table, built from
+    the false positives of rounds E-H, on both `net.single_pin` and `pin.input_floating`. Its method differs; see
+    the round I section.
 - **Audit.** The light audit with experimental rules on, without PCB positions (none of the five rules uses
   them). Each round ran the code before the fixes and after them; the union of both versions' findings for the
   five rules was ruled once.
@@ -174,6 +177,68 @@ The fixes removed 17 acceptable and 2 wrong findings and no real one. Three inde
 `pin.input_floating` at 67-70%; it stays beta. A blanket skip for bipolar TTL parts was tried on round F's data and
 dropped because it hid unconnected 74LS573/245 enables.
 
+## Round I: net.single_pin and pin.input_floating with part facts
+
+The change measured: a table of datasheet facts (`src/velatrace/part_facts.py`) for pins the netlist cannot
+explain, such as regulator enables that float to on, motor-driver inputs with internal pull-downs, and outputs
+that some symbols type as inputs. Each entry has a datasheet source. The table was built from the
+missing-part-knowledge false positives of rounds E-H. A second change makes `pin.input_floating` treat a DNP
+plug-in module as fitted by hand. Code before = `2cc8f94` (round H's code); after = `adbb062`.
+
+How round I differs from rounds A-H:
+
+- **Exporter.** Netlists came from `kicad-cli` 7.0.11, the only version installable here, so only boards whose
+  root schematic is KiCad 6/7 format (version stamp up to 20230121) were eligible.
+- **Search.** Two query sets: the 2019-2021 push window gave only 21 such boards, so a second set searched code
+  for KiCad 6/7 format stamps.
+- **Filters.** Fixed before any finding was seen: a KiCad 6/7 root schematic, every sub-sheet file present, and
+  at least 8 parts.
+- **Boards.** 834 boards passed. The first 350 in the shuffled order (seed 16) were audited; the other 484 are
+  kept unaudited as a reserve for a later round.
+- **Reader failures.** 14 of the 350 failed the netlist reader (unannotated parts and similar) and give no
+  findings, as in earlier rounds.
+- **Reviewer access.** Reviewers had the netlist and the KiCad source files.
+
+All 319 findings were ruled, in 11 batches.
+
+| Rule | Version | Real / ruled (boards) | Precision | 95% CI | Board-weighted |
+|---|---|---|---|---|---|
+| `net.single_pin` | before | 129 / 262 (68) | 49% | 43-55% | 30% |
+| `net.single_pin` | **after** | **129 / 262** (68) | **49%** | 43-55% | 30% |
+| `pin.input_floating` | before | 24 / 57 (38) | 42% | 30-55% | 41% |
+| `pin.input_floating` | **after** | **24 / 56** (38) | **43%** | 31-56% | 41% |
+
+No finding was ruled `unsure`. Neither rule meets the bar, so both stay beta.
+
+- **The part facts barely fired on fresh boards.** They removed one acceptable `pin.input_floating` finding and
+  changed no `net.single_pin` finding. On the ruled boards of rounds A-H, where the table was built, they removed
+  21 acceptable and 2 wrong `pin.input_floating` findings (239 / 305 to 239 / 287 real) and 3 `net.single_pin`
+  findings, and lost no real finding. A table of named parts covers the parts it was built from and few others.
+- **`pin.input_floating`.**
+  - All 7 `wrong` rulings are outputs that the symbol types as inputs: FT230X CBUS, IS32LT3954 FAULTB, W6100
+    XSCO, 74HC4060 Q outputs (two boards), and the DOUT of the last addressable LED in a chain (two boards).
+  - The 25 acceptable rulings are spread over about 20 parts, each with its own datasheet allowance: WS2811 SET,
+    TCA9800 EN, ISD1820 FT, unused ATmega ADC6/ADC7, unused MCP3008 channels, Si4684 optional I2S, and others.
+  - Also acceptable: dev-board and module symbols (NodeMCU, ESP32-S3 DevKit, CY8CKIT-059, Elite-C, HC-05) whose
+    pins the module itself handles, and a documentation-only sheet.
+  - Without the 7 wrong rulings the rule would be 24 / 49 = 49% (36-63%), still far below 80%.
+- **`net.single_pin`.**
+  - No ruling was `wrong`. Of the 133 acceptable rulings, most are deliberate labels: 89 reasons mention spare,
+    unused, reserved or optional pins, and 59 mention connector or header pins.
+  - One board holds 35 findings, all real. Without it the rule is 94 / 227 = 41% (35-48%).
+  - The board-weighted 30% means most boards' labels are mostly acceptable.
+
+**Round H, `net.single_pin` (secondary view).** Round H ruled only `pin.input_floating`. Its 87 `net.single_pin`
+findings on 30 boards were ruled now, blind, with the netlist only: round H's source files are not in the bench.
+The result is 26 / 86 = 30% after (22-41%), 26 / 87 before, with no `wrong` ruling. These boards were not used to
+build the part facts. Reviewers without the schematic sheets cannot read sheet notes, so this view is weaker
+than a full round and is not used for the bar.
+
+**Reading.** After each round's fixes, rounds C-I put the two rules between 43% and 70% on fresh boards, and round I is the low
+end for both. Part-by-part datasheet knowledge does not close the gap to 80%. Most remaining false positives are
+either a designer's intent that only the schematic sheet states (spare labels, header templates) or symbol pin
+types that are wrong (outputs typed as inputs). Neither can be read from the netlist with the current approach.
+
 ## Remaining causes seen in round B
 
 - `decoupling.missing` (24 acceptable, 13 wrong): plug-in boards the new module patterns do not name (ProMicro,
@@ -201,4 +266,7 @@ single rounds of about 300 boards swing by tens of points. `decoupling.missing` 
 82%). A rule should leave beta only after a fresh round measures it at the bar; round C's rulings are now
 tuning data.
 
-Bench files: `VelaTrace-bench/fresh15/` (manifests, worklists, blind batches, rulings, `tools/score.py`).
+Bench files: `VelaTrace-bench/fresh15/` (manifests, worklists, blind batches, rulings, `tools/score.py`). Round
+I: `boards_i/`, `MANIFEST_i.csv`, `to_rule_i.csv`, `versions_i.csv`, `batches_i/`, `rulings_i/`,
+`RULING_BRIEF_I.md`, `score_stageI.md`, `tools/score_i.py`. Its unaudited reserve is in `reserve_j/` and
+`MANIFEST_j_reserve.csv`. The round H `net.single_pin` view uses the `_hsp` suffix.
