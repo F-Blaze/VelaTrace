@@ -645,3 +645,16 @@ def test_pin_names_with_alternatives_and_uart_index_match():
     from velatrace.footprint_fit import _same_function
     assert _same_function("GPIO3/RXD", "RXD0") and _same_function("~{RST}", "RST")
     assert not _same_function("GPIO1/TXD", "RXD0") and not _same_function("TXD", "RXD")
+
+
+def test_same_number_pads_that_do_not_touch_are_two_pads():
+    from velatrace.footprint_fit import _group
+    switch = [("1", -1.225, -0.9, False, (0.75, 1.8)), ("1", 1.225, -0.9, False, (0.75, 1.8)), ("2", 0.0, -0.9, False, (0.6, 1.8))]
+    assert len(_group(switch)) == 3                       # a tact switch's two "1" terminals
+    split = [("1", 0.0, 0.0, False, (1.0, 1.0)), ("1", 0.9, 0.0, False, (1.0, 1.0))]
+    assert len(_group(split)) == 1                        # one pad drawn as two overlapping shapes
+
+
+def test_cage_pads_count_as_mounting_pads():
+    from velatrace.footprint_fit import _mechanical, _group
+    assert all(_mechanical(pad) for pad in _group([("CAGE", 0.0, 0.0, True, (2.0, 2.0))]))
