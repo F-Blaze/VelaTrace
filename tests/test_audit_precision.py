@@ -550,3 +550,13 @@ def test_single_pin_label_on_a_pin_the_part_facts_allow_open():
     found = rules(design(mcu("DTS", "~{CTS}", "CP2102N-A02-GQFN24"), cap()), "net.single_pin")
     assert [f.nets for f in found] == [("DTS",)]
     assert [f.nets for f in rules(design(mcu("/RESET", "RESET"), cap()), "net.single_pin")] == [("/RESET",)]
+
+
+def test_input_driven_by_a_dnp_plug_in_module_is_not_floating():
+    from dataclasses import replace
+    switch = part("U2", "LT1965", "Package_SO:MSOP-8", ("1", "+5V", "VIN", "power_in"), ("2", "GND", "GND", "power_in"),
+                  ("3", "/3V3_EN", "~{SHDN}", "input"))
+    teensy = replace(part("U5", "Teensy4.0", "teensy:Teensy40", ("2", "/3V3_EN", "2"), ("1", "GND", "GND")), dnp=True)
+    assert rules(design(switch, teensy, cap(a="+5V")), "pin") == []  # hand-fitted plug-in board drives it
+    driver = replace(part("U5", "74HC125", "Package_SO:SOIC-14", ("2", "/3V3_EN", "1Y", "output")), dnp=True)
+    assert [f.refs for f in rules(design(switch, driver, cap(a="+5V")), "pin")] == [("U2",)]  # unfitted chip: open

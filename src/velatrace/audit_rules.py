@@ -1238,12 +1238,14 @@ def _group_escape_labels(findings: list[Finding]) -> list[Finding]:
 def _open_net(design: _Design, ic: Component, pin: Pin) -> bool:
     """Nothing else on the pin's net, or only DNP parts that include a stuffing option (a resistor
     or capacitor): unfitted, the pin is open in the default build. DNP headers and test points
-    alone are optional access points to a pin that is meant to be left open."""
+    alone are optional access points to a pin that is meant to be left open, and a DNP module
+    (Teensy, dev board) is a plug-in board fitted by hand, which drives the pin once it is plugged in."""
     others = [comp for comp, other_pin in design.nodes.get(pin.net, ()) if not (comp is ic and other_pin is pin)]
     if any(design.kind[comp.reference] == "jumper" for comp in others):
         return False  # a solder jumper the user bridges to finish the link (snap-off LED columns, options)
     return not others or (all(comp.dnp or _IN4_UNFITTED.search(comp.value) for comp in others)
-                          and any(design.kind[comp.reference] not in {"connector", "testpoint"} for comp in others))
+                          and any(design.kind[comp.reference] not in {"connector", "testpoint", "module"}
+                                  for comp in others))
 
 
 def _in4_input_like(pin: Pin) -> bool:
