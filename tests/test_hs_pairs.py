@@ -213,3 +213,10 @@ def test_analog_microphone_and_crystal_pairs_are_not_data_pairs():
     diff = {net: NetClassInfo("DIFF_90") for net in ("/LVDS_A_P", "/LVDS_A_N")}
     snapshot = board(track("/LVDS_A_P", 30), track("/LVDS_A_N", 5, y=1))
     assert ids(replace(snapshot, copper=replace(snapshot.copper, net_classes=diff))) == ["hs.pair.skew"]
+
+
+def test_board_without_a_layer_list_still_gets_pair_checks():
+    # plc77-glitcher: no copper layer list was read, so a via's span came out negative and both pair checks failed.
+    snapshot = board(track("USB_D+", 30), track("USB_D-", 5, y=1), Via("USB_D+", (0.0, 0.0), ()))
+    snapshot = replace(snapshot, copper=replace(snapshot.copper, layers=()))
+    assert ids(snapshot) == ["hs.pair.skew"]

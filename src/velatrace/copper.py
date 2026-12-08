@@ -420,7 +420,7 @@ def _via_delay_ps(via: Via, copper: BoardCopper) -> float:
     """Via allowance: its barrel length (span share of board thickness) at FR-4 speed.
 
     ponytail: ignores pad/antipad capacitance and stubs; a field solver gives the real figure."""
-    share = (len(via.layers) - 1) / max(len(copper.layers) - 1, 1)
+    share = min(max(len(via.layers) - 1, 0) / max(len(copper.layers) - 1, 1), 1.0)   # no layer list read: no barrel
     return homogeneous_delay_ps(share * copper.thickness_mm, FR4_EPSILON_R)
 
 
