@@ -519,6 +519,19 @@ def test_ipc_pad_size_is_the_copper_box_in_the_footprint_frame():
     assert _pin(fp, pad, False).size_mm is None
 
 
+def test_ipc_non_plated_hole_is_not_a_pad():
+    # auraforge J1: a USB-C footprint whose four shell holes are NPTH cannot solder the part's plated shell legs.
+    from kipy.board_types import FootprintInstance, Pad
+    from kipy.geometry import Vector2
+    from kipy.proto.board.board_types_pb2 import PadType
+    from velatrace.ipc import _pin
+    pad = Pad()
+    pad.padstack.drill.diameter = Vector2.from_xy(650_000, 650_000)
+    assert _pin(FootprintInstance(), pad, False).offset_mm is not None
+    pad.pad_type = PadType.PT_NPTH
+    assert _pin(FootprintInstance(), pad, False).offset_mm is None
+
+
 def test_ipc_missing_pad_fields_leave_fit_data_unknown():
     from kipy.board_types import FootprintInstance
     from kipy.geometry import Vector2
