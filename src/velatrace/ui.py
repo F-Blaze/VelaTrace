@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from .audit import AuditSession, AuditStage, require_connectivity
-from .audit_rules import experimental_note, run_heavy, run_rules, summarize
+from .audit_rules import HEAVY_NOTE, experimental_note, run_heavy, run_rules, summarize
 from .bom import bom_findings
 from .candidate import SafeCandidateValidator, canonical, project_context, trusted_via_catalog
 from .constraints import Constraint, ConstraintStore, Scope, propose_constraint
@@ -1489,6 +1489,8 @@ class MainWindow(QMainWindow):
             self.card_layout.addWidget(label(title, muted=True))
             if title == "Light checks" and self.hidden_experimental:
                 self.card_layout.addWidget(label(experimental_note(self.hidden_experimental), muted=True))
+            if title == "Heavy checks" and findings:
+                self.card_layout.addWidget(label(HEAVY_NOTE, muted=True))
             if not findings:
                 self.card_layout.addWidget(label("No issues found.", muted=True))
             for severity, heading in SEVERITY_GROUPS:

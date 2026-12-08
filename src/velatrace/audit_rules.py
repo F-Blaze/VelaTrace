@@ -2460,9 +2460,12 @@ INFO_RULES = frozenset({"decoupling.far", "decoupling.missing", "value.missing",
 # warnings, until a later benchmark round proves them. Remove a rule here to restore its severity.
 BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
                         "net.single_pin", "pin.input_floating",
-                        # High-speed checks: not yet measured on unseen boards.
+                        # High-speed checks: measured 2026-12 on 1,055 held-out boards (blind rulings,
+                        # docs/benchmarks/heavy-rules-2026-12.md): no_plane 11/31, via 8/28, pair.vias 1/30,
+                        # pair.skew 1/4 real. Mostly true but harmless: the board does not say how fast a line runs.
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
-                        # Footprint-fit checks: starting tolerances, not yet measured.
+                        # Footprint-fit checks: same round, pad_count 1/9 and pin_order 0/4 real; pitch, layout and
+                        # mount_type gave no finding on the held-out boards (unmeasured).
                         "fit.pad_count", "fit.mount_type", "fit.layout", "fit.pitch", "fit.pin_order",
                         "fit.unverified",
                         # PCB copper checks (2026-11): not yet measured on unseen boards.
@@ -2504,6 +2507,12 @@ def tick() -> None:
     end = getattr(_clock, "end", None)
     if end is not None and time.monotonic() > end:
         raise TimeLimit
+
+
+# Shown under the "Heavy checks" heading: every hs.*/fit.* rule is still experimental (BETA_RULES).
+HEAVY_NOTE = ("Experimental: on 1,055 boards these notes pointed at a real problem about 1 time in 3 or less. "
+              "Most were true but harmless, because the board does not say how fast each signal runs. "
+              "Treat them as places to look, not errors.")
 
 
 def experimental_note(count: int) -> str:

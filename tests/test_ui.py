@@ -839,6 +839,7 @@ class SetupUsabilityTests(unittest.TestCase):
             self.assertEqual(window.heavy_findings, found)
             self.assertLess(texts.index("Light checks"), texts.index("Heavy checks"))
             self.assertIn(expected, texts[texts.index("Heavy checks"):] + [card.finding.title for card in window.finding_cards])
+            self.assertEqual(any(text.startswith("Experimental:") for text in texts), bool(found))   # labelled, with the reason
         with patch.object(ui.KiCadReader, "connect", return_value=reader):
             window.load_design()
             self.settle(window)
