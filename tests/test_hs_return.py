@@ -356,3 +356,24 @@ class FullSpeedPinNameTests(unittest.TestCase):
         parts = hs2_parts()
         parts[2] = Component("U1", "ESP32-S3", "Package_DFN_QFN:QFN-56", (Pin("14", "/GPIO20", name="USB_D+"),))
         self.assertEqual(check_return_plane(snap(hs2_usb_board(), *parts)), [])
+
+
+class NotADataLineTests(unittest.TestCase):
+    def test_nfc_loop_between_the_tag_coil_pins_is_an_antenna(self):
+        # nfcwchsao: the /ANT net is the 13.56 MHz loop itself, from NT3H2211 LA to LB; no plane may sit under it.
+        tag = Component("U1", "NT3H2211", "Package_SO:SO-8", (Pin("1", "/ANT", name="LA"), Pin("8", "/ANT", name="LB")))
+        self.assertEqual(check_return_plane(snap(two_layer("unreferenced", "/ANT"), tag)), [])
+        module = Component("U1", "ESP32-C3-MINI-1", "RF_Module:ESP32-C3-MINI-1", (Pin("1", "/ANT", name="ANT"),))
+        self.assertEqual(len(check_return_plane(snap(two_layer("unreferenced", "/ANT"), module))), 1)   # a real RF feed
+
+    def test_sd_line_with_no_chip_on_it_is_static(self):
+        # example-pcb: SD_DAT1 joins only the card socket, a 47k pull-up and a TVS (card in 1-bit/SPI mode).
+        socket = Component("J2", "microSD", "Connector_Card:microSD", (Pin("8", "SD_DAT1"),))
+        pullup = Component("R14", "47k", "Resistor_SMD:R_0603", (Pin("1", "SD_3V3"), Pin("2", "SD_DAT1")))
+        tvs = Component("D6", "PESD5V0U2BT", "Package_TO_SOT_SMD:SOT-23", (Pin("1", "SD_DAT1"), Pin("3", "GND")))
+        self.assertEqual(check_return_plane(snap(two_layer("unreferenced", "SD_DAT1"), socket, pullup, tvs)), [])
+        series = Component("R9", "22", "Resistor_SMD:R_0402", (Pin("1", "SD_DAT1"), Pin("2", "/MCU_DAT1")))
+        mcu = Component("U1", "STM32F405RGT6", "Package_QFP:LQFP-64", (Pin("1", "/MCU_DAT1", name="PC9"),))
+        found = check_return_plane(snap(two_layer("unreferenced", "SD_DAT1"), socket, pullup, tvs, series, mcu))
+        self.assertEqual([f.nets for f in found], [("SD_DAT1",)])   # driven through its series resistor
+        self.assertEqual(len(check_return_plane(snap(two_layer("unreferenced", "SD_DAT1")))), 1)   # no parts: unknown

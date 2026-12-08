@@ -1872,7 +1872,7 @@ def _routed_pairs(snapshot: DesignSnapshot) -> list:
     adapter = _adapter_nets(snapshot, found.pairs)
     return [(p, n, routing[p], routing[n], found.interfaces.get(p) or found.interfaces.get(n))
             for p, n in found.pairs if routing[p].length_mm > 0 and routing[n].length_mm > 0
-            and p not in adapter and not _full_speed_usb(snapshot, p, n)]
+            and p not in adapter and not _CRYSTAL.search(net_label(p)) and not _full_speed_usb(snapshot, p, n)]
 
 
 # USB devices whose built-in USB is full-speed only (12 Mbit/s, edges of several ns): a few mm or
@@ -1884,7 +1884,12 @@ _FULL_SPEED_USB = re.compile(
     r"PIC32M[XM]|MAX3421|CH9329|CH9350|AT32F4|MK20D|MKL2[67]")
 
 
-_USB_LINE = re.compile(r"USB|D[+-]$|(?<![A-Z])(?:U?D[PMN]|D_?[PN])(?![A-Z])")
+_DATA_LINE = r"D[+-]$|(?<![A-Z])(?:U?D[PMN]|D_?[PN])(?![A-Z])"
+_USB_LINE = re.compile(r"USB|" + _DATA_LINE)
+# USB 2.0 switches and analog muxes used as one (the common and every selected side are the same link).
+_USB_SWITCH = re.compile(r"TS3USB|TS5USB|FSUSB|PI3USB|NX3DV|MAX490[67]|HD3SS|(?:74\w*|CD|HEF)4053")
+_SWITCH_DATA_PIN = re.compile(r"(?:HS)?\d?D\d?[+\-]")   # D+, D1+, 1D-, HSD2+ (pin names may end in _<number>)
+_USB_SOCKET = re.compile(r"MICRO-?B|MINI-?B|TYPE-?C|USB[-_ ]?(?:[ABC]|MICRO|MINI)(?![A-Z0-9])|RECEPTACLE", re.IGNORECASE)
 
 
 def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
@@ -1899,7 +1904,7 @@ def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
             for comp in snapshot.components)):
         return False
     passed: set[str] = set()
-    for _ in range(3):  # connector -> ESD -> choke -> resistor -> chip at most
+    for _ in range(4):  # connector -> ESD -> choke -> switch -> resistor -> chip at most
         for comp in snapshot.components:
             if comp.reference in passed or not comp.nets & nets:
                 continue
@@ -1908,27 +1913,40 @@ def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
             signals = {net for net in comp.nets if not (is_ground(net) or is_supply_name(net))}
             if ends and ohms is not None and ohms <= 100:
                 nets |= set(ends)
+            elif _USB_SWITCH.search(f"{comp.value} {mpn_of(comp) or ''}".upper()):
+                # Through a USB switch/mux to every chip it selects; only its D+/D- channels, not a spare
+                # channel the board reuses for something else, nor the select line (USB_SWAP).
+                nets |= {pin.net for pin in comp.pins if pin.net in signals and (
+                    re.search(_DATA_LINE, net_label(pin.net)) or _SWITCH_DATA_PIN.match(pin.name.upper()))}
             elif (_PROTECTION_VALUE.search(f"{comp.value} {comp.footprint}".upper()) or _PAIR_ESD.search(comp.value)
                   or part_kind(comp) in {"inductor", "ferrite"}
                   or (comp.reference.upper().startswith("U") and len(terminals(comp)) <= 6 and len(signals) <= 4
+                      and not _USB_SOCKET.search(f"{comp.value} {comp.footprint.split(':')[-1]}")
                       and any(is_ground(net) for net in comp.nets))):
                 nets |= signals
             else:
                 continue
             passed.add(comp.reference)
     # The chips at the end, by kind: a connector named USB1 is not one; a module named ESP32-S3-1 is.
+    # A charger or PD controller on the same lines only reads their DC levels (BC1.2): not the data end.
+    # A USB socket with a U reference is not one either; an STM32 with an unusual reference still is.
     chips = [comp for comp in snapshot.components if comp.reference not in passed and any(pin.net in nets for pin in comp.pins)
-             and (part_kind(comp) in {"ic", "module"} or _FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper()))]
+             and (part_kind(comp) in {"ic", "module"} or _FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper())
+                  or _stm32_fs_pins(comp, nets))
+             and not _ADAPTER_IC.search(f"{comp.value} {mpn_of(comp) or ''}")
+             and not _USB_SOCKET.search(f"{comp.value} {comp.footprint.split(':')[-1]}")]
     return bool(chips) and all(_FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper())
                                or _stm32_fs_pins(comp, nets) for comp in chips)
 
 
 def _stm32_fs_pins(comp: Component, nets: set[str]) -> bool:
     """An STM32 whose pins on the pair are PA11/PA12: the built-in full-speed USB PHY on every STM32
-    (high speed needs an external ULPI PHY, which is its own chip on the pair)."""
+    (high speed needs an external ULPI PHY, which is its own chip on the pair). On an STM32H7 (not the
+    H7R/H7S) PB14/PB15 too: OTG_HS there has only the embedded full-speed PHY."""
+    value = comp.value.upper()
+    ok = {"PA11", "PA12"} | ({"PB14", "PB15"} if re.search(r"STM32H7(?![RS])", value) else set())
     pins = [pin for pin in comp.pins if pin.net in nets]
-    return "STM32" in comp.value.upper() and bool(pins) and all(
-        set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & {"PA11", "PA12"} for pin in pins)
+    return "STM32" in value and bool(pins) and all(set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & ok for pin in pins)
 
 
 def _vias(count: int) -> str:
@@ -2002,6 +2020,10 @@ STITCH_CAP_MM = 5.0      # a capacitor between two different reference nets this
 VIA_TOUCH_MM = 0.25      # a track end this close to a via centre is connected to it
 _CRYSTAL = re.compile(r"XTAL|XIN|XOUT|OSC|HSE|LSE|32K|RTC")
 _ANTENNA = re.compile(r"ANTENNA|(?<![A-Z])ANT(?![A-Z])|PCB[_ ]?LOOP", re.IGNORECASE)
+# NFC tags/readers drive a 13.56 MHz loop drawn in copper between two pins (LA/LB, AC0/AC1, ANT1/ANT2):
+# that net is the antenna itself, and a plane under it would detune it.
+_NFC = re.compile(r"NT3H|NTAG|PN5\d\d|PN7\d{3}|ST25|MFRC|CLRC|RC522|TRF79|M24LR|RF430|NFC", re.IGNORECASE)
+_NFC_COIL_PIN = re.compile(r"(?:L[AB]|AC\d|ANT\w*|COIL\w*)(?:_\d+)?", re.IGNORECASE)
 _SERIES = {"resistor", "capacitor", "inductor", "ferrite"}
 _STALE_FILL = ("Planes are judged from the zone fills saved in the board; if zones changed since the "
                "last fill, refill them in KiCad (Edit > Fill All Zones) and re-run.")
@@ -2076,7 +2098,22 @@ def _fast_nets(snapshot: DesignSnapshot) -> dict[str, str]:
             | {net: "differential pair" for pair in found.pairs for net in pair} | guesses)
     return {net: guess for net, guess in nets.items() if not _CRYSTAL.search(net_label(net)) and net not in adapter
             and not is_ground(net) and not is_supply_name(net)
-            and not _CHIP_SELECT.search(net_label(net)) and not _SLOW_LINE.search(net_label(net))}
+            and not _CHIP_SELECT.search(net_label(net)) and not _SLOW_LINE.search(net_label(net))
+            and not (guess == "sdio/sd" and _undriven(snapshot, net))}
+
+
+def _undriven(snapshot: DesignSnapshot, net: str) -> bool:
+    """No chip on the net, directly or through series parts: only a card socket, pull-up and ESD (SD_DAT1/DAT2
+    of a card run in SPI or 1-bit mode). Nothing switches it, so it is static. Needs the parts: a bare board says no."""
+    nets = {net}
+    for comp in snapshot.components:   # one hop through a series resistor (22-100 Ω); a pull-up is kΩ
+        ends = two_terminal_nets(comp)
+        ohms = parse_resistance(comp.value) if ends and net in ends and part_kind(comp) == "resistor" else None
+        if ohms is not None and ohms <= 1000:
+            nets |= set(ends)
+    parts = [comp for comp in snapshot.components if comp.nets & nets]
+    return bool(parts) and not any(part_kind(comp) in {"ic", "module"} and not _PAIR_ESD.search(f"{comp.value} {comp.footprint}")
+                                   for comp in parts)
 
 
 # USB-C configuration/sideband lines and Ethernet centre taps (common-mode termination) carry no fast data.
@@ -2088,9 +2125,11 @@ _CHIP_SELECT = re.compile(r"(?<![A-Z0-9])(?:N?CS\d?N?|N?SS|NSS|CE\d?)(?![A-Z0-9]
 def _antenna_nets(snapshot: DesignSnapshot) -> set[str]:
     """Nets on an antenna's pins, and those joined to them through series resistors, capacitors and
     inductors (a matching network, an EMC filter). Antennas sit over a deliberate copper keep-out."""
-    return _through_series(snapshot, {net for comp in snapshot.components
-                                     if re.match(r"(AE|ANT)\d*$", comp.reference, re.IGNORECASE) or _ANTENNA.search(f"{comp.value} {comp.footprint}")
-                                     for net in comp.nets if not is_ground(net)})
+    loops = {pin.net for comp in snapshot.components if _NFC.search(f"{comp.value} {mpn_of(comp) or ''}")
+             for pin in comp.pins if pin.net and (_NFC_COIL_PIN.fullmatch(pin.name) or _ANTENNA.search(net_label(pin.net)))}
+    return _through_series(snapshot, loops | {net for comp in snapshot.components
+                                             if re.match(r"(AE|ANT)\d*$", comp.reference, re.IGNORECASE) or _ANTENNA.search(f"{comp.value} {comp.footprint}")
+                                             for net in comp.nets if not is_ground(net)})
 
 
 def _inside(points, polygon):

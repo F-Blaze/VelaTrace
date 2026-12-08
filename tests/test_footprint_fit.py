@@ -658,3 +658,32 @@ def test_same_number_pads_that_do_not_touch_are_two_pads():
 def test_cage_pads_count_as_mounting_pads():
     from velatrace.footprint_fit import _mechanical, _group
     assert all(_mechanical(pad) for pad in _group([("CAGE", 0.0, 0.0, True, (2.0, 2.0))]))
+
+
+def test_usb_c_split_gnd_vbus_halves_are_one_pad_each():
+    # amogusrp2040, mk18: A1/B12 and A4/B9 (and B1/A12, B4/A9) drawn as two abutting 0.3 mm halves.
+    signal = {"B8": -1.75, "A5": -1.25, "B7": -0.75, "A6": -0.25, "A7": 0.25, "B6": 0.75, "A8": 1.25, "B5": 1.75}
+    merged = {"A1B12": -3.2, "A4B9": -2.4, "B4A9": 2.4, "B1A12": 3.2}
+    shell = [("1", 4.325, -1.706, True, 2.4), ("2", 4.325, 2.474, True, 2.16), ("3", -4.325, 2.474, True, 2.16),
+             ("4", -4.325, -1.706, True, 2.4)]
+    part = RealPart("C165948", "TYPE-C-31-M-12", "USB-C", tuple(
+        [RealPad(k, x, -2.474, False, 0.39) for k, x in signal.items()]
+        + [RealPad(k, x, -2.474, False, 0.78) for k, x in merged.items()] + [RealPad(*pad) for pad in shell]))
+    halves = {"A1": -3.35, "B12": -3.05, "A4": -2.55, "B9": -2.25, "B4": 2.25, "A9": 2.55, "B1": 3.05, "A12": 3.35}
+    pads = ([(k, x, -2.474, False, (0.3, 1.3)) for k, x in {**signal, **halves}.items()]
+            + [(n, x, y, True, (1.2, 2.0)) for n, x, y, _, _ in shell])
+    assert rules(pads, part, "USBC1") == []
+    apart = [(k, x, y, tht, (0.2, 1.3) if k in halves else size) for k, x, y, tht, size in pads]   # 0.1 mm gap
+    assert rules(apart, part, "USBC1") == ["fit.pad_count"]   # halves that do not touch are separate pads
+
+
+def test_xt30_with_unnumbered_support_legs_and_plus_minus_numbering_fits():
+    # mes4-carrier-ec J5: KiCad pad 1 is +, EasyEDA pad 1 is -; the support legs are unnumbered plated holes.
+    part = RealPart("C431092", "XT30PW-M", "CONN-TH_XT30PW-M", (
+        RealPad("1", -2.5, -5.0, True, 6.25, "-"), RealPad("2", 2.5, -5.0, True, 6.25, "+"),
+        RealPad("3", 5.5, 5.0, True, 3.24, "3"), RealPad("4", -5.5, 5.0, True, 3.24, "4")))
+    pads = [("", -5.5, 5.0, True, (1.8, 1.8)), ("", 5.5, 5.0, True, (1.8, 1.8)),
+            ("1", 2.5, -5.0, True, (3.0, 3.0)), ("2", -2.5, -5.0, True, (3.0, 3.0))]
+    assert [f.rule for f in compare("J5", pads, part, {"1": "+24V", "2": "GND"})] == []
+    assert [f.rule for f in compare("J5", pads, part, {"1": "GND", "2": "+24V"})] == ["fit.pin_order"]   # reversed
+    assert [f.rule for f in compare("J5", pads[2:], part, {"1": "+24V", "2": "GND"})] == ["fit.pad_count"]   # no legs
