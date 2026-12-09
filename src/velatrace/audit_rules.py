@@ -2539,7 +2539,7 @@ EXPERIMENTAL_RULES = frozenset(rule for rule in BETA_RULES if not rule.startswit
 
 
 def experimental_note(count: int) -> str:
-    return f"{count} experimental note{'s' if count != 1 else ''} hidden (Setup → Hide experimental checks is on)"
+    return f"{count} beta note{'s' if count != 1 else ''} hidden (Setup → Hide beta checks is on)"
 
 
 def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check]) -> list[Finding]:

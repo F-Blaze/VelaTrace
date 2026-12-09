@@ -740,8 +740,8 @@ def test_gate_run_heavy_keeps_beta_notes():
 
 
 def test_gate_experimental_note_wording():
-    assert audit_rules.experimental_note(3) == "3 experimental notes hidden (Setup \u2192 Hide experimental checks is on)"
-    assert audit_rules.experimental_note(1).startswith("1 experimental note hidden")
+    assert audit_rules.experimental_note(3) == "3 beta notes hidden (Setup \u2192 Hide beta checks is on)"
+    assert audit_rules.experimental_note(1).startswith("1 beta note hidden")
 
 
 def test_info_rules_are_always_info_and_breaking_rules_keep_their_severity():

@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from .audit import AuditSession, AuditStage, require_connectivity
-from .audit_rules import experimental_note, run_heavy, run_rules, summarize
+from .audit_rules import BETA_RULES, experimental_note, run_heavy, run_rules, summarize
 from .bom import bom_findings
 from .candidate import SafeCandidateValidator, canonical, project_context, trusted_via_catalog
 from .constraints import Constraint, ConstraintStore, Scope, propose_constraint
@@ -314,10 +314,11 @@ class SettingsDialog(QDialog):
         secret.setEchoMode(QLineEdit.EchoMode.Password)
 
         checks = section("Checks", False)
-        self.experimental = QCheckBox("Hide experimental checks")
+        self.experimental = QCheckBox("Hide beta checks")
         self.experimental.setChecked(settings.hide_experimental)
-        self.experimental.setToolTip("Rules that were right less than half the time on test boards. "
-                                     "Shown as notes unless hidden. Takes effect on the next check.")
+        self.experimental.setToolTip("Beta checks were right less than 80% of the time on fresh test boards. "
+                                     "They show as Info notes marked \"beta\" unless hidden. "
+                                     "Takes effect on the next check.")
         checks.addRow(self.experimental)
 
         advanced = section("Advanced", False)
@@ -430,6 +431,10 @@ class FindingCard(SpotlightCard):
         font.setBold(True)
         self.title.setFont(font)
         row.addWidget(self.title, 1)
+        if finding.rule in BETA_RULES:
+            self.beta = label("beta", muted=True)
+            self.beta.setToolTip("Beta check: right less than 80% of the time on fresh test boards")
+            row.addWidget(self.beta)
         cost = ""
         if finding.cost_delta is not None:
             sign = "−" if finding.cost_delta < 0 else "+"

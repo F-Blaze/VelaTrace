@@ -8,7 +8,7 @@ from decimal import Decimal
 from html import escape as _esc
 from pathlib import Path
 
-from .audit_rules import experimental_note, summarize
+from .audit_rules import BETA_RULES, experimental_note, summarize
 from .findings import Finding, Severity
 from .models import DesignSnapshot
 
@@ -47,7 +47,8 @@ def _money(value: Decimal) -> str:
 
 
 def _finding(item: Finding) -> str:
-    rows = [f'<div class="t">{_esc(item.title)}</div>']
+    beta = ' <small title="Right less than 80% of the time on fresh test boards">(beta)</small>'         if item.rule in BETA_RULES else ""
+    rows = [f'<div class="t">{_esc(item.title)}{beta}</div>']
     for label, value in (("Refs", ", ".join(item.refs)), ("Nets", ", ".join(item.nets)),
                          ("Evidence", item.evidence), ("Fix", item.fix),
                          ("Cost", _money(item.cost_delta) if item.cost_delta is not None else "")):

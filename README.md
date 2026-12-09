@@ -37,7 +37,7 @@ The second kind of find needs the optional JLCPCB parts list. I have tried it on
 - Wrong or out-of-stock JLCPCB part numbers (optional parts list).
 - Early high-speed checks (beta): timing differences between paired lines and missing return paths, shown as notes. Full-speed USB (12 Mbit/s) is no longer held to high-speed rules.
 
-Some checks are marked **experimental**; they show as Info notes, and **Setup > Hide experimental checks** hides them.
+Some checks are marked **beta** (right less than 80% of the time on fresh test boards so far); they show as Info notes tagged "beta", and **Setup > Hide beta checks** hides them.
 
 Full list: [docs/behavior-and-limits.md](docs/behavior-and-limits.md#built-in-audit-checks). You can also save a shareable offline report: [docs/report.md](docs/report.md).
 
