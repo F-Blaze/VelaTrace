@@ -2501,10 +2501,13 @@ BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
                         "net.single_pin", "pin.input_floating",
                         # High-speed checks: measured 2026-12 on 1,055 held-out boards (blind rulings,
                         # docs/benchmarks/heavy-rules-2026-12.md): no_plane 11/31, via 8/28, pair.vias 1/30,
-                        # pair.skew 1/4 real. Mostly true but harmless: the board does not say how fast a line runs.
+                        # pair.skew 1/4 real. After the false-alarm fixes, a fresh round of 1,018 boards: via 10/35,
+                        # no_plane 4/27, pair.vias 0/21, pair.skew 1/2. Mostly true but harmless: the board does not
+                        # say how fast a line runs.
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
                         # Footprint-fit checks: same round, pad_count 1/9 and pin_order 0/4 real; pitch, layout and
-                        # mount_type gave no finding on the held-out boards (unmeasured).
+                        # mount_type gave no finding on the held-out boards (unmeasured). Fresh round: 1 pad_count and
+                        # 1 mount_type finding, neither real (EasyEDA refused most part lookups, so n is tiny).
                         "fit.pad_count", "fit.mount_type", "fit.layout", "fit.pitch", "fit.pin_order",
                         "fit.unverified",
                         # PCB copper checks (2026-11): not yet measured on unseen boards.
@@ -2549,7 +2552,7 @@ def tick() -> None:
 
 
 # Shown under the "Heavy checks" heading: every hs.*/fit.* rule is still experimental (BETA_RULES).
-HEAVY_NOTE = ("Experimental: on 1,055 boards these notes pointed at a real problem about 1 time in 3 or less. "
+HEAVY_NOTE = ("Experimental: on about 2,000 boards these notes pointed at a real problem about 1 time in 3 or less. "
               "Most were true but harmless, because the board does not say how fast each signal runs. "
               "Treat them as places to look, not errors.")
 
