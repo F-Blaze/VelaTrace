@@ -77,7 +77,9 @@ Found a wrong or missing finding? Please file an [audit false positive](https://
 
 ## Privacy
 
-Offline by default. Anything that uses the network is opt-in and listed in [docs/privacy.md](docs/privacy.md).
+No account, no telemetry, no backend. **Check design** runs on your computer and sends nothing.
+
+VelaTrace is not offline-only, though. It goes online for update checks (once you say yes, at most once a day), and when you click one of the optional features: AI explanations and JLCPCB parts data. If you're offline, nothing breaks. The update check just runs again the next time you open VelaTrace with a connection. Everything it contacts and sends is listed in [docs/privacy.md](docs/privacy.md).
 
 ## Other tools worth a look
 

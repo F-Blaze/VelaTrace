@@ -1,6 +1,6 @@
 # Privacy and provider setup
 
-VelaTrace has no backend and no telemetry. It is offline by default: network use is opt-in, and this is the full list.
+VelaTrace has no backend and no telemetry. It is not offline-only: it goes online for the features below, each of which you turn on or click yourself, and this is the full list. Without a connection everything else keeps working.
 
 - **Optional AI provider calls** (**Explain with AI**): go only to the HTTPS endpoint you configure, using your own API key.
 - **Optional JLCPCB parts-list download** (BOM Basic/Extended hints): a one-off download of a public CSV from a third-party GitHub Pages site, which can see your IP address and user agent. See [BOM](bom.md) for sources and licence status.
@@ -53,7 +53,7 @@ All three use verified TLS to the fixed hosts above only, refuse redirects, and 
 
 ## Update check (optional)
 
-**Check for updates** sends one `GET` to `https://api.github.com/repos/F-Blaze/VelaTrace/releases` (prereleases included) with a `VelaTrace-update-check` User-Agent. No cookie, account, installation ID, board, file name or settings are sent; GitHub sees your IP address and that request. It uses verified TLS, refuses redirects, stops after 6 seconds and reads at most 2 MB. If you are offline it says it couldn't check and nothing else happens.
+**Check for updates** sends one `GET` to `https://api.github.com/repos/F-Blaze/VelaTrace/releases` (prereleases included) with a `VelaTrace-update-check` User-Agent. No cookie, account, installation ID, board, file name or settings are sent; GitHub sees your IP address and that request. It uses verified TLS, refuses redirects, stops after 6 seconds and reads at most 2 MB. If you are offline it says it couldn't check and nothing else happens. A failed automatic check is not remembered, so it runs again the next time VelaTrace opens while you are online.
 
 - **Manual check** (from the menu) always runs when you click it.
 - **Automatic check** runs only after you answer yes to the one-time question, at most once a day; within the day the cached answer is reused without contacting GitHub. Answering no (or closing the question) keeps it off.
