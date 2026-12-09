@@ -94,7 +94,10 @@ def build(tag: str, pcm_version: str, out: Path, allow_dirty: bool = False) -> d
     demo_zip = out / f"velatrace-demo-{tag}.zip"
     _write_zip(demo_zip, {"velatrace-demo/" + p[len(DEMO_DIR):]: blob(p) for p in demo})
     demo_sha, demo_size = _digest(demo_zip)
-    return {"pcm_zip": pcm_zip, "sha256": sha, "download_size": size, "install_size": install_size,
+    # Upload with the release: the in-plugin Update button refuses a release without it.
+    sums = out / "SHA256SUMS"
+    sums.write_text(f"{sha}  {zip_name}\n{demo_sha}  {demo_zip.name}\n", encoding="utf-8", newline="\n")
+    return {"sha256sums": sums, "pcm_zip": pcm_zip, "sha256": sha, "download_size": size, "install_size": install_size,
             "demo_zip": demo_zip, "demo_sha256": demo_sha, "demo_size": demo_size}
 
 
@@ -109,7 +112,7 @@ def main(argv=None) -> None:
     print(f"{result['pcm_zip']}\n  sha256        {result['sha256']}\n  download_size {result['download_size']}\n"
           f"  install_size  {result['install_size']}\n{result['demo_zip']}\n"
           f"  sha256        {result['demo_sha256']}\n  size          {result['demo_size']}\n"
-          f"{args.out / 'metadata-repo.json'}")
+          f"{args.out / 'metadata-repo.json'}\n{result['sha256sums']}")
 
 
 if __name__ == "__main__":

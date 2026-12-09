@@ -2,7 +2,7 @@
 
 One plain GET to api.github.com: no cookies, no IDs, no board data. Manual checks always run;
 automatic checks run only after the user said yes once, and at most once a day (cached).
-Updating itself is left to KiCad's Plugin and Content Manager; nothing here writes plugin files.
+Nothing here downloads or writes plugin files; that is self_update.py, and only when the user clicks Update.
 Blocking (up to TIMEOUT): call from a worker thread, never the GUI thread.
 """
 from __future__ import annotations
@@ -49,8 +49,8 @@ def is_newer(latest: str | None, current: str) -> bool:
 
 def _result(current: str, release: dict | None = None, error: str | None = None) -> dict:
     release = release or {}
-    zips = [a.get("browser_download_url") for a in release.get("assets") or []
-            if str(a.get("name", "")).endswith(".zip")]
+    assets = [a for a in release.get("assets") or [] if isinstance(a, dict)]
+    zips = [a.get("browser_download_url") for a in assets if str(a.get("name", "")).endswith(".zip")]
     latest = release.get("tag_name")
     return {
         "current": current,
@@ -58,6 +58,8 @@ def _result(current: str, release: dict | None = None, error: str | None = None)
         "is_newer": is_newer(latest, current),
         "release_url": release.get("html_url"),
         "download_url": next((z for z in zips if z.endswith("-pcm.zip")), zips[0] if zips else None),
+        # Published by scripts/build_pcm_zip.py; without it the one-click Update is refused.
+        "checksums_url": next((a.get("browser_download_url") for a in assets if a.get("name") == "SHA256SUMS"), None),
         "notes_markdown": release.get("body") or "",
         "published_at": release.get("published_at"),
         "error": error,
