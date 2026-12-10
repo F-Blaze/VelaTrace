@@ -30,6 +30,7 @@ from typing import Callable, Iterable
 
 from .bom import _KIND_VALUE_SIZE, lcsc_code, mpn_of, parse_value
 from .findings import Finding, Severity
+from .part_facts import open_ok_names, pin_fact
 from .models import Component, DesignSnapshot, Pin
 from . import rules_polarity
 
@@ -114,24 +115,28 @@ _NOT_SUPPLY_PIN = re.compile(r"(?:SW|LX|PH|DCC\w*|EN|PG|PGOOD|BOOT|BST)\d*")
 # nodes, enable/shutdown, boot, references, charge-pump and internal-regulator capacitor pins.
 _NOT_SUPPLY_TOKEN = re.compile(
     r"(?:SW|LX|PH|PHASE|DCC\w*|N?EN|PG|PGOOD|BOOT|BST|VCP|CP|CAP|VCAP|CFLY)\d*|SWITCH|N?ENABLE|SHDN|SHUTDOWN|"
-    r"RUN|UVLO|V?REF\w*|V?FB\d*|\w*SENSE\w*|\w*SNS\w*|BATP|BATN|HV|VSTART")
+    r"RUN|UVLO|V?REF\w*|V?FB\d*|\w*SENSE\w*|\w*SNS\w*|BATP|BATN|HV|VSTART|"
+    # STM32WB/U5 SMPS switch node (VLXSMPS); half-bridge gate-drive outputs some symbols type power (TMC5160 HA1..LB2)
+    r"V?LX\w*|[HL][ABC]\d|G[HL][ABC]?\d?|"
+    # motor-driver current-mirror outputs (IPROPI) some symbols type power; AC mains inputs of an AC/DC module (AC/L)
+    r"IPROPI\d*|AC|"
+    # bus and standby inputs a symbol types power_in (AD7747 SDA, TMC2209 STDBY)
+    r"SDA\d*|SCL\d*|N?STD?BY")
 _LED_VDD_PIN = re.compile(r"V?DD|VCC|V\+")
 # Op-amp offset-null/trim and compensation pins: left open when unused, per datasheets.
 _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
 # Input-typed pins that may stay open: debug pins with internal pulls, and flag outputs
 # (data-ready/interrupt) that some symbols type as input.
 _OPEN_OK_PIN = {"SWCLK", "SWDIO", "SWO", "SWDCK", "TCK", "TMS", "TDI", "TDO", "DRDY", "RDY", "INT", "INT1",
-                "INT2", "IRQ", "ALERT"}
-# Input pins that may float on a part family (matched on value + MPN), with the datasheet reason.
-# Only the listed pins: any other open input of the same part is still reported.
-_OPEN_OK_BY_PART = (
-    # I2C EEPROM/FRAM (24Cxx, AT24, CAT24, FM24, M24): A0-A2 (E0-E2 on ST), WP/WC have internal pull-downs.
-    (re.compile(r"(?<![A-Z0-9])24[A-Z]{1,3}\d{1,4}|AT24|CAT24|FM24|M24[A-Z]?\d"), {"A0", "A1", "A2", "E0", "E1", "E2", "WP", "WC"}),
-    # CH340/CH341 USB-UART: modem inputs have internal pull-ups, R232 an internal pull-down.
-    (re.compile(r"CH34[01]"), {"CTS", "DSR", "RI", "DCD", "R232"}),
-    # CP210x / FT23x USB-UART: unused modem-control inputs may be left open (internal pull-ups).
-    (re.compile(r"CP210\d|FT23[012]"), {"CTS", "DSR", "RI", "DCD"}),
-)
+                "INT2", "IRQ", "ALERT",
+                "NC", "DNC"}  # no-connect pins a symbol types as inputs (HMC5883L NC, SDRAM NC, 27C010 pin 30)
+# Whole pin names that mean an output (LED data out, counter/latch Q, open-drain fault and flag pins, the crystal
+# oscillator's output side, FTDI CBUS, UART handshake outputs). Some symbols type these pins as inputs; an unused
+# output may stay open, so reporting it is wrong (rounds A-I: in 8 ruled findings, none where it was the problem).
+# The crystal's input side (XI, OSC_IN, XTAL1) is still reported.
+_OUTPUT_PIN_NAME = re.compile(r"D_?OUT|S?DO|Q\d{0,2}|Q[A-H]'?|N?FAULTB?|N?FLT|N?FLA?G|XO|XOUT|XSCO|OSCO|OSC_?OUT|"
+                              r"XTAL_?OUT|XTAL2|CLK_?OUT|CBUS\d|N?RTS|N?DTR")
+# Input pins that may float on a part family live in part_facts.PART_FACTS, each with its datasheet source.
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
 # float whatever type the symbol gives the pin. RESET is left out: MCU reset pins often have internal pull-ups.
@@ -189,7 +194,7 @@ def is_supply_name(net: str) -> bool:
 
 def i2c_line(net: str) -> str | None:
     tokens = re.split(r"[^A-Z0-9]+", net_label(net))
-    if set(tokens) & ({"SPI"} | _SIGNAL_TOKENS):  # SPI_SCL is a clock, SDA_CTRL a switch control
+    if set(tokens) & ({"SPI", "I2S"} | _SIGNAL_TOKENS):  # SPI_SCL is a clock, I2S_SDA audio data, SDA_CTRL a switch control
         return None
     for line, pattern in _I2C.items():
         if any(pattern.fullmatch(token) for token in tokens):
@@ -201,6 +206,24 @@ def _is_addressable(comp: Component) -> bool:
     return bool(_ADDRESSABLE_LED.search(f"{comp.footprint} {comp.value}"))
 
 
+# Plug-in boards placed as one part (dev boards, Blue/Black Pill, SuperMini, sensor breakouts): their regulator,
+# decoupling, pull-ups and reset parts are on that board, so they are modules, not bare ICs.
+_PLUGIN_BOARD = re.compile(r"DEV.?KIT|DEV.?BOARD|BLUE.?PILL|BLACK.?PILL|SUPER.?MINI|BREAKOUT|(?<![A-Z])GY-?\d{2,3}(?!\d)|"
+                           r"(?<![A-Z])PICO(?:W|2W?|H|_?W)?(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS|D1.?MINI|"
+                           r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)|PRO.?MICRO|NICE.?NANO|BLE.?MICRO.?PRO|LOLIN|"
+                           r"MEGA.?2560.?PRO|WAVESHARE|S3.?ZERO|C3.?ZERO")
+# A breakout board drawn as a U part: six or fewer pins, a supply and a ground, and otherwise only header names
+# (I2C lines, an interrupt, ultrasonic TRIG/ECHO, a sensor's digital/analog out). Bare chips have more pins or
+# package pins (NC, ADDR, ALERT, WP ...) and sit on chip-package footprints.
+_BREAKOUT_SUPPLY = re.compile(r"VCC|VDD|VIN|V\+|\+?[35]V3?|3V3")
+_BREAKOUT_SIGNAL = re.compile(r"SDA|SCL|INT|TRIG|ECHO|[DA][O0]|DATA|SIG")
+_BREAKOUT_PIN = re.compile(r"GND|" + _BREAKOUT_SUPPLY.pattern + "|" + _BREAKOUT_SIGNAL.pattern)
+# A DC/DC module's pins: an input pair and an output pair named with signs (VIN+/VIN-, OUT+/-VO ...). Op-amps have
+# IN+/IN- but an unsigned OUT, so both pairs are required.
+_MODULE_IN_PIN = re.compile(r"[+-]?V?IN[+-]?")
+_MODULE_OUT_PIN = re.compile(r"[+-]V?(?:OUT|O)|V?(?:OUT|O)[+-]")
+
+
 def part_kind(comp: Component) -> str:
     prefix = (re.match(r"[A-Za-z]+", comp.reference) or [""])[0].upper()
     library = comp.footprint.split(":", 1)[0].upper()
@@ -208,8 +231,12 @@ def part_kind(comp: Component) -> str:
     if library.startswith("CONNECTOR") or "PINHEADER" in text or "PINSOCKET" in text:
         return "connector"
     if (library.startswith("MODULE") or library.startswith("RF_MODULE") or "MODULE" in comp.value.upper()
-            or re.search(r"MODULE|DEV[-_]?KIT", comp.footprint.split(":", 1)[-1].upper())):
+            or re.search(r"MODULE|DEV[-_]?KIT", comp.footprint.split(":", 1)[-1].upper())
+            or (not library.startswith("PACKAGE_")  # a chip package footprint is a chip, whatever the Value says
+                and _PLUGIN_BOARD.search(f"{comp.value} {comp.footprint.split(':', 1)[-1]}".upper()))):
         return "module"
+    if prefix == "C" and parse_value(comp.value, "capacitor"):
+        return "capacitor"  # a capacitor value on whatever footprint the designer reused (LED_SMD 0603 pads)
     if _is_addressable(comp):
         return "ic"
     if prefix == "LED" or library.startswith("LED") or (prefix == "D" and "LED" in text):
@@ -227,6 +254,16 @@ def part_kind(comp: Component) -> str:
             if library.startswith(lib):
                 return guess
         return "other"
+    names = {re.sub(r"[_{}~]", "", pin.name.upper()) for pin in comp.pins}
+    if (kind == "ic" and 3 <= len(names) and len(comp.pins) <= 6 and not library.startswith("PACKAGE_")
+            and all(_BREAKOUT_PIN.fullmatch(n) for n in names) and "GND" in names
+            and any(_BREAKOUT_SUPPLY.fullmatch(n) for n in names) and any(_BREAKOUT_SIGNAL.fullmatch(n) for n in names)):
+        return "module"  # an SSD1306/MAX30102/HC-SR04 breakout: its regulator and capacitors are on the board
+    if (kind == "ic" and len(comp.pins) <= 8 and any(_MODULE_OUT_PIN.fullmatch(n) for n in names)
+            and any(_MODULE_IN_PIN.fullmatch(n) and ("+" in n or "-" in n) for n in names)):
+        return "module"  # a buck/boost board placed as one part: its own input and output capacitors
+    if kind == "resistor" and len({pin.number for pin in comp.pins if pin.number}) >= 4:
+        return "resistor_array"  # an R-prefixed array/network (R_Cat16-4, R_Array_Convex): several resistors
     return kind
 
 
@@ -467,7 +504,8 @@ MODULE_NEAR_MM = 12.0   # modules with built-in decoupling and regulators: the n
 _LOAD_SWITCH = re.compile(r"TPS259\d\d|TPS22\d{3}|MIC94\d{2,3}|SIP32\d{3}|E-?FUSE|LOAD.?SWITCH|"
                           r"LM66[12]00|MAX4020\d|IDEAL.?DIODE")   # ideal-diode switches behave the same way
 # Surge stoppers / overvoltage controllers: their datasheets keep capacitors off the raw input on purpose.
-_SURGE_STOPPER = re.compile(r"LTC436[0-9]|LTC4380|LT4363|MAX1690\d|TPS2660\d")
+# Surge stoppers and hot-swap controllers: the typical application keeps bulk capacitance off the input (inrush).
+_SURGE_STOPPER = re.compile(r"LTC436[0-9]|LTC4380|LT4363|MAX1690\d|TPS2660\d|LTC42(?:1[0-9]|2[0-2])")
 RAIL_NEAR_MM = 3.0  # "beside the pin" when judging whether a shared rail is well decoupled
 RAIL_BULK_F = Decimal("4.7e-6")
 
@@ -558,6 +596,8 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
     base_returns = design.grounds | {net for net in design.nodes if _is_return(design, net)}
     findings = []
     for ic in design.of_kind("ic"):
+        if _not_built(ic):
+            continue  # unfitted, or a symbol kept off the board: nothing to decouple on the built board
         supply_pins = _supply_pins(design, ic)
         # 1-Wire sensors, references and supervisors in TO-92/SOT-23-3 draw microamps and need no bypass;
         # a 3-pin regulator still does (input/output caps).
@@ -880,11 +920,15 @@ def check_i2c_pullups(snapshot: DesignSnapshot) -> list[Finding]:
                 "the bus can never be pulled low.",
                 f"Change {comp.reference} to a pull-up value, e.g. 4.7 kΩ (100 kHz) or 2.2 kΩ (400 kHz)."))
         real = [row for row in pullups if row[2] != 0]
-        devices = sorted(ref for ref in design.refs_on(net) if design.kind[ref] == "ic")
+        # ESD/TVS arrays with a U reference sit on the bus but are not I2C devices.
+        devices = sorted(ref for ref in design.refs_on(net) if design.kind[ref] == "ic"
+                         and not _PROTECTION_VALUE.search(f"{design.parts[ref].value} {design.parts[ref].footprint}".upper()))
         built_in = _module_pullups(design, net)
         if built_in and real and all(ohms for _, _, ohms in real):
             findings += _combined_pullup(net, real, built_in)
         if not pullups and not built_in:
+            if not devices:
+                continue  # only protection parts and connectors on the line
             if _spi_bus(design, net):
                 continue  # SDA/SCL pins of an SPI display: no pull-ups needed
             if _jumpered_pullups(design, net):
@@ -1044,21 +1088,44 @@ def _repeats_pin_name(net: str, pin: Pin) -> bool:
     def alias(name: str) -> str:
         return re.sub(r"^(?:GPIO|GP|IO|P)(?=[A-K]?\d)", "", name)
     label = net_label(net)
+    tokens = re.split(r"[/\s,\\]+", pin.name.upper())
+    if label in tokens and _PORT_NAME.fullmatch(label.split("_")[0]):
+        return True  # the whole port-style pin name repeated (GPIO27_ADC1 on the pin GPIO27_ADC1)
     return bool(_PORT_NAME.fullmatch(label)) and any(
-        _PORT_NAME.fullmatch(token) and alias(token) == alias(label)
-        for token in re.split(r"[/\s,\\]+", pin.name.upper()))
+        _PORT_NAME.fullmatch(token) and alias(token) == alias(label) for token in tokens)
+
+
+def _label_names_pin(net: str, pin: Pin) -> bool:
+    """The label names the pin's own function (RUN on RUN, Reset on RESET_N, Safe on SAFEBOOT_N), not another
+    signal (DTS on CTS): a label for another signal suggests a connection that was meant to be made."""
+    label = {t for t in re.split(r"[^A-Z0-9]+", net_label(net).upper()) if len(t) >= 2}
+    name = {t for t in re.split(r"[^A-Z0-9]+", re.sub(r"[~{}]", "", pin.name.upper())) if len(t) >= 2}
+    return any(a == b or (min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a)))
+               for a in label for b in name)
 
 
 # Template labels on a connector pin that only name the header pin's function (Raspberry Pi 40-pin header etc.).
 _R6_STANDARD_LABEL = re.compile(
     r"\d{1,2}|GPIO_?\d*|IO_?\d+|[DA]\d{1,2}|P[A-K]?\d{1,3}|ID_S(?:[DC]L?|DA)|[TR]XD?\d?|SDA\d?|SCL\d?|SCLK|SCK|MOSI|MISO|CE\d|CS\d?"
-    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*")
+    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*|GP\d{1,2}"
+    r"|IOREF|AREF|N?RE?SE?T|RAW")  # Arduino shield-header template labels
 
 
 def _r6_documentation_label(net: str, pin: Pin) -> bool:
-    label = re.sub(r"[\[\]]", "", net_label(net))
+    label = re.sub(r"[\[\]*~{}]", "", net_label(net))
     atoms = [a for a in re.split(r"[./\s]+", label) if a]
     return label == pin.name.upper() or (bool(atoms) and all(_R6_STANDARD_LABEL.fullmatch(a) for a in atoms))
+
+
+# Headers drawn from a template that labels every pin: Arduino shield headers, Raspberry Pi GPIO headers,
+# dev-board sockets. Other connectors' supply pins (an ISP header's VCC, a board-to-board power input) stay checked.
+# KiCad's Arduino shield template names its 8-pin power header just "Power".
+_TEMPLATE_HEADER = re.compile(r"ARDUINO|SHIELD|RASPBERRY|(?<![A-Z])RPI|RASPI|PI_?HAT|(?<![A-Z])PI_?HEADER|GPIO|DEV.?KIT|DEV.?BOARD|"
+                              r"NUCLEO|MORPHO|LAUNCHPAD|BOOSTERPACK|(?<![A-Z])TIVA|(?<![A-Z])PICO(?![A-Z])|ESP32|XIAO|"
+                              r"PRO.?MICRO|^POWER .*1X08")
+
+
+_MOUNTING_HOLE_NET = re.compile(r"MOUNTING.?HOLE")
 
 
 def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
@@ -1081,8 +1148,17 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         if _repeats_pin_name(net, pin):
             continue  # a label that only echoes the pin's own GPIO/port name documents an unused pin
-        if design.kind[comp.reference] == "connector" and _r6_documentation_label(net, pin):
+        if (design.kind[comp.reference] in {"ic", "module"} and pin_fact(_part_text(comp), pin.name)
+                and _label_names_pin(net, pin)):
+            continue  # the datasheet lets this pin stay unconnected and the label only names the pin
+        plugin = design.kind[comp.reference] == "module" and bool(
+            _PLUGIN_BOARD.search(f"{comp.value} {comp.footprint.split(':', 1)[-1]}".upper()))
+        if (design.kind[comp.reference] == "connector" or plugin) and _r6_documentation_label(net, pin):
             continue  # template label naming the header pin's standard function (GPIO17, ID_SD, TXD ...)
+        if plugin and (_base_type(pin) in {"power_in", "power_out"} or is_supply_name(net)):
+            continue  # an unused supply pin of a dev board (its 3V3 output, its USB 5V): the board makes it
+        if _MOUNTING_HOLE_NET.search(net_label(net).upper()):
+            continue  # a mounting hole placed on the PCB only (no schematic symbol) is the net's other end
         twins = sorted(other for other in by_label[net_label(net)]
                        if other != net and len(design.nodes[other]) > 1)
         if twins:
@@ -1097,8 +1173,14 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
         # Keep label-scope diagnostics above, but an unpopulated part alone
         # does not make a useful single-pin warning. Keep every node in the
         # design so DNP metadata cannot hide findings about fitted parts.
-        if comp.dnp:
-            continue
+        if _not_built(comp):
+            continue  # unfitted, or a reference drawing kept off the board
+        if (design.kind[comp.reference] == "connector" and (is_supply_name(net) or _base_type(pin) == "power_in")
+                and (_TEMPLATE_HEADER.search(f"{comp.value} {comp.footprint}".upper())
+                     or _TEMPLATE_HEADER.search(comp.reference.upper()))):  # a LaunchPad header named TIVA13
+            continue  # a template header's supply pin the board does not use (Arduino shield +3V3/VIN, Pi 3V3)
+        if comp.reference.upper().startswith("K") and pin.name.upper() in {"NC", "NC1", "NC2"}:
+            continue  # the unused normally-closed contact of a relay used as normally-open
         quiet = design.kind[comp.reference] in {"connector", "testpoint", "mounting"}
         findings.append(Finding(
             "net.single_pin", Severity.INFO if quiet else Severity.WARNING,
@@ -1162,10 +1244,14 @@ def _group_escape_labels(findings: list[Finding]) -> list[Finding]:
 def _open_net(design: _Design, ic: Component, pin: Pin) -> bool:
     """Nothing else on the pin's net, or only DNP parts that include a stuffing option (a resistor
     or capacitor): unfitted, the pin is open in the default build. DNP headers and test points
-    alone are optional access points to a pin that is meant to be left open."""
+    alone are optional access points to a pin that is meant to be left open, and a DNP module
+    (Teensy, dev board) is a plug-in board fitted by hand, which drives the pin once it is plugged in."""
     others = [comp for comp, other_pin in design.nodes.get(pin.net, ()) if not (comp is ic and other_pin is pin)]
+    if any(design.kind[comp.reference] == "jumper" for comp in others):
+        return False  # a solder jumper the user bridges to finish the link (snap-off LED columns, options)
     return not others or (all(comp.dnp or _IN4_UNFITTED.search(comp.value) for comp in others)
-                          and any(design.kind[comp.reference] not in {"connector", "testpoint"} for comp in others))
+                          and any(design.kind[comp.reference] not in {"connector", "testpoint", "module"}
+                                  for comp in others))
 
 
 def _in4_input_like(pin: Pin) -> bool:
@@ -1330,6 +1416,17 @@ def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Findi
     return findings
 
 
+def _part_text(comp: Component) -> str:
+    """Value, MPN and footprint name, upper case: what part_facts patterns match. The part number may be only in
+    the footprint name (Value "~", footprint "ICM7555-PDIP")."""
+    return f"{comp.value} {mpn_of(comp) or ''} {comp.footprint.split(':', 1)[-1]}".upper()
+
+
+def _not_built(comp: Component) -> bool:
+    """Unfitted (DNP) or kept off the PCB (exclude_from_board): the symbol is not a part on the built board."""
+    return comp.dnp or "exclude_from_board" in comp.fields
+
+
 def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
     """IC input pins (schematic pin type) left unconnected without a no-connect flag."""
     design = _Design(snapshot)
@@ -1337,11 +1434,13 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
                 for found in _esp32c3_straps_open(design, chip)]
     for ic in design.of_kind("ic"):
         text = f"{ic.value} {ic.footprint}".upper()
-        # TVS/ESD arrays and LED displays: unused channels/segments may stay open.
-        if _PROTECTION_VALUE.search(text) or _LED_PART.search(text):
+        # TVS/ESD arrays and LED displays: unused channels/segments may stay open. An unfitted (DNP) part or a
+        # symbol kept off the board (block diagrams, reference drawings) has no pins on the built board to float.
+        if _PROTECTION_VALUE.search(text) or _LED_PART.search(text) or _not_built(ic):
             continue
         family = f"{ic.value} {mpn_of(ic) or ''}".upper()
-        open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(family) for name in names}
+        part_text = _part_text(ic)
+        open_ok = open_ok_names(part_text)
         # An op-amp's unused section: a no-connect flag does not make its inputs safe to float (they pick up
         # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
         opamp = bool(_OPAMP_PART.search(family))
@@ -1363,6 +1462,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
         floating = [pin for pin in ic.pins if _in4_input_like(pin)
                     and _open_net(design, ic, pin) and not _is_gpio(pin)
                     and not _TRIM_PIN.search(pin.name.upper())
+                    and not _OUTPUT_PIN_NAME.fullmatch(re.sub(r"[~{}#]", "", pin.name.upper()))
                     and not set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & (_OPEN_OK_PIN | open_ok)]
         if not floating:
             continue
@@ -2404,9 +2504,11 @@ INFO_RULES = frozenset({"decoupling.far", "decoupling.missing", "value.missing",
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
                         "fit.pitch", "fit.unverified"})
 
-# Measured below 50% precision on held-out boards (benchmark, 2026-10): shown as notes, not
-# warnings, until a later benchmark round proves them. Remove a rule here to restore its severity.
-BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
+# Below the 80% bar on held-out boards (2026-10 benchmark; again in the 2026-12 rounds, see
+# docs/benchmarks/beta-rules-2026-12.md): shown as notes, not warnings, until a held-out round proves them.
+# Remove a rule here to restore its severity. decoupling.missing left in 2026-12 (86% on 360 fresh boards, round
+# D); it stays Info through INFO_RULES.
+BETA_RULES = frozenset({"i2c.pullup.missing",
                         "net.single_pin", "pin.input_floating",
                         # High-speed checks: not yet measured on unseen boards.
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
@@ -2437,7 +2539,7 @@ EXPERIMENTAL_RULES = frozenset(rule for rule in BETA_RULES if not rule.startswit
 
 
 def experimental_note(count: int) -> str:
-    return f"{count} experimental note{'s' if count != 1 else ''} hidden (Setup → Hide experimental checks is on)"
+    return f"{count} beta note{'s' if count != 1 else ''} hidden (Setup → Hide beta checks is on)"
 
 
 def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check]) -> list[Finding]:

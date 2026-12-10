@@ -83,8 +83,14 @@ def test_light_and_heavy_sections():
     assert "No issues found." in render(sample(), heavy=[])
 
 
+def test_beta_findings_are_tagged_beta():
+    html = render([Finding("pin.input_floating", Severity.INFO, "U1 EN floats", ("U1",))])
+    assert "U1 EN floats <small" in html and "(beta)</small>" in html
+    assert "(beta)" not in render(sample())
+
+
 def test_gate_report_notes_hidden_experimental_findings():
-    note = "2 experimental notes hidden (Setup \u2192 Hide experimental checks is on)"
+    note = "2 beta notes hidden (Setup \u2192 Hide beta checks is on)"
     assert note in render(sample(), hidden_experimental=2)
     assert note in render(sample(), hidden_experimental=2, heavy=[])
-    assert "experimental" not in render(sample())
+    assert "notes hidden" not in render(sample())

@@ -20,7 +20,7 @@ except ImportError:
     QApplication = None
 
 from velatrace.audit import AuditStage
-from velatrace.audit_rules import EXPERIMENTAL_RULES
+from velatrace.audit_rules import BETA_RULES, EXPERIMENTAL_RULES
 from velatrace.flags import Function, Flag
 from velatrace.models import Component
 from velatrace.provider import ProviderError
@@ -595,18 +595,23 @@ class UiTests(unittest.TestCase):
 
     def test_gate_experimental_note_and_setting(self):
         from PySide6.QtWidgets import QLabel
+        from velatrace.audit_rules import experimental_note
         from velatrace.ui import Settings, SettingsDialog
         texts = lambda: [item.text() for item in self.window.card_container.findChildren(QLabel)]
-        note = "experimental notes hidden (Setup → Hide experimental checks is on)"
+        note = "beta notes hidden (Setup → Hide beta checks is on)"
         self.assertEqual(self.window.hidden_experimental, 0)  # shown by default
-        self.assertFalse([text for text in texts() if "experimental notes hidden" in text])
-        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 2)
+        self.assertFalse([text for text in texts() if "beta notes hidden" in text])
+        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 1)  # decoupling.missing is stable
+        beta = [card for card in self.window.finding_cards if card.finding.rule in EXPERIMENTAL_RULES]
+        self.assertEqual(beta[0].beta.text(), "beta")  # tagged on the card
+        self.assertFalse([card for card in self.window.finding_cards
+                          if card.finding.rule not in BETA_RULES and hasattr(card, "beta")])
         self.window.settings.hide_experimental = True  # a re-check with the box ticked hides them
         self.window.findings = self.window.check_design(self.window.audit_snapshot)
         self.window.render_cards()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.assertEqual(self.window.hidden_experimental, 2)
-        self.assertIn(f"2 {note}", texts())
+        self.assertEqual(self.window.hidden_experimental, 1)
+        self.assertIn(experimental_note(1), texts())
         self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 0)
         # Default off, saved, restored, and offered as a checkbox in Setup.
         self.assertFalse(Settings().hide_experimental)
@@ -621,7 +626,7 @@ class UiTests(unittest.TestCase):
         self.assertFalse(loaded.hide_experimental)
         dialog = SettingsDialog(Settings(), self.window)
         self.assertFalse(dialog.experimental.isChecked())
-        self.assertEqual(dialog.experimental.text(), "Hide experimental checks")
+        self.assertEqual(dialog.experimental.text(), "Hide beta checks")
         dialog.experimental.setChecked(True)
         self.assertTrue(dialog.value().hide_experimental)
 

@@ -88,7 +88,7 @@ def test_parse_resistance(text, ohms):
 def test_decoupling_missing_and_present():
     found = rules(design(ic()), "decoupling")
     assert [(f.rule, f.severity, f.refs, f.nets) for f in found] == [
-        ("decoupling.missing", Severity.INFO, ("U1",), ("+3V3",))]  # beta rule
+        ("decoupling.missing", Severity.INFO, ("U1",), ("+3V3",))]  # Info rule (stable since 2026-12)
     assert found[0].title == "U1 has no decoupling capacitor on +3V3"
     assert found[0].cost_delta > 0
     assert rules(design(ic(), cap()), "decoupling") == []
@@ -420,8 +420,8 @@ def test_floating_inputs_with_internal_pulls_are_allowed_per_part_family():
 
 
 def test_floating_inputs_stay_flagged_where_a_pin_must_be_driven():
-    reset = part("U1", "STM32F103", "Package_QFP:LQFP-48", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
-                 open_input("3", "NRST"))
+    reset = part("U1", "AP2112K-3.3", "Package_TO_SOT_SMD:SOT-23-5", ("1", "+5V", "VIN", "power_in"),
+                 ("2", "GND", "GND", "power_in"), open_input("3", "EN"))  # STM32 NRST has an internal pull-up
     opamp = part("U1", "LM358", "Package_SO:SOIC-8", ("1", "+5V", "V+", "power_in"), ("2", "GND", "V-", "power_in"),
                  open_input("3", "+"))
     gate = part("U1", "74HC00", "Package_SO:SOIC-14", ("1", "+3V3", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
@@ -706,8 +706,8 @@ def gate_board():
 def test_gate_experimental_rules_are_the_light_beta_rules():
     assert audit_rules.EXPERIMENTAL_RULES == audit_rules.BETA_RULES - {
         rule for rule in audit_rules.BETA_RULES if rule.startswith(("hs.", "fit.", "pcb."))}
-    assert {"decoupling.missing", "i2c.pullup.missing", "net.single_pin", "pin.input_floating"} \
-        <= audit_rules.EXPERIMENTAL_RULES
+    assert {"i2c.pullup.missing", "net.single_pin", "pin.input_floating"} <= audit_rules.EXPERIMENTAL_RULES
+    assert "decoupling.missing" not in audit_rules.EXPERIMENTAL_RULES  # measured stable on held-out boards
     assert not any(rule.startswith(("hs.", "fit.", "pcb.")) for rule in audit_rules.EXPERIMENTAL_RULES)
 
 
@@ -740,8 +740,8 @@ def test_gate_run_heavy_keeps_beta_notes():
 
 
 def test_gate_experimental_note_wording():
-    assert audit_rules.experimental_note(3) == "3 experimental notes hidden (Setup \u2192 Hide experimental checks is on)"
-    assert audit_rules.experimental_note(1).startswith("1 experimental note hidden")
+    assert audit_rules.experimental_note(3) == "3 beta notes hidden (Setup \u2192 Hide beta checks is on)"
+    assert audit_rules.experimental_note(1).startswith("1 beta note hidden")
 
 
 def test_info_rules_are_always_info_and_breaking_rules_keep_their_severity():
@@ -944,6 +944,17 @@ def test_regulator_by_part_number_and_marked_up_battery_pin_drive_their_rails():
     found = rules(design(charger, load, battery, cap("C2", "/VBAT")), "connector")
     assert [f.nets for f in found] == [("/VBAT",)]  # a battery input stays flagged, without claiming nothing drives it
     assert "nothing on the board drives" not in found[0].evidence and "reversed cell" in found[0].evidence
+
+
+def test_plugged_in_dev_board_carries_its_own_input_caps():
+    def board(value, footprint):
+        return part("U1", value, footprint, ("39", "+5VD", "VSYS", "power_in"), ("38", "GND", "GND", "power_in"),
+                    ("1", "/TX", "GP0", "bidirectional"), ("2", "/RX", "GP1", "bidirectional"))
+    feed = part("J1", "Conn_01x02", "Connector_PinHeader_2.54mm:PinHeader_1x02", ("1", "+5VD"), ("2", "GND"))
+    assert rules(design(board("PicoW", "Library:RPi_PicoW_SMD_TH"), feed), "decoupling.missing") == []
+    assert rules(design(board("Arduino_Nano_v3.x", "Module:Arduino_Nano"), feed), "decoupling.missing") == []
+    chip = board("RP2040", "Package_DFN_QFN:QFN-56-1EP_7x7mm_P0.4mm")
+    assert [f.refs for f in rules(design(chip, feed), "decoupling.missing")] == [("U1",)]
 
 
 def test_mains_inputs_of_an_ac_dc_module_need_no_bypass_cap():
@@ -1209,7 +1220,7 @@ def test_w5500_reserved_pins_must_be_grounded():
     from velatrace.rules_ratings import check_reserved_pins
     chip = lambda net: Component("U2", "W5500", "", (Pin("23", net(23), "RSVD"), Pin("38", net(38), "RSVD"), Pin("1", "GND", "GND")))
     (found,) = check_reserved_pins(DesignSnapshot((chip(lambda n: f"unconnected-(U2-RSVD-Pad{n})"),), "t"))
-    assert found.refs == ("U2",) and "23, 38" in found.title
+    assert found.refs == ("U2",) and "reserved pin 23 is" in found.title  # 38-42 stay open in WIZnet's designs
     assert check_reserved_pins(DesignSnapshot((chip(lambda n: "GND"),), "t")) == []
 
 

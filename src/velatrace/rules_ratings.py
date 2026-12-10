@@ -849,12 +849,16 @@ def _vdda_small(design: _Design) -> list[Finding]:
     findings = []
     for ic in design.of_kind("ic"):
         pin = next((p for p in ic.pins if re.fullmatch(r"VDDA(?:/VREF\+)?|VREF\+/VDDA", _name(p)) and p.net), None)
-        if ic.dnp or pin is None or not re.search(r"(?i)STM32", ic.value) or pin.net in design.grounds:
+        if (ic.dnp or pin is None or not re.search(r"(?i)STM32", ic.value) or pin.net in design.grounds
+                or pin.net.startswith("unconnected-(")):  # a symbol left unwired (not placed on the board)
             continue
         total, to_return = Decimal(0), False
         for comp, _ in design.nodes.get(pin.net, ()):
             ends = two_terminal_nets(comp)
             value = parse_value(comp.value, "capacitor") if design.kind[comp.reference] == "capacitor" else None
+            if design.kind[comp.reference] == "capacitor" and ends and not value:
+                total = None  # a capacitor whose value cannot be read ('C', 'C_1UF_0603'): cannot judge the total
+                break
             if value and ends:
                 other = ends[1] if ends[0] == pin.net else ends[0]
                 if other in design.grounds or _is_return(design, other):
@@ -1261,24 +1265,29 @@ def check_bypass_pin_cap(snapshot: DesignSnapshot) -> list[Finding]:
 
 # --- reserved pins that the datasheet ties to ground ---------------------------------------------
 
-# (part, reserved-pin names): WIZnet W5500 datasheet pin table: RSVD (23, 38-42) "tied to ground".
-# ST LIS2DH12/LIS3DH: RES "connect to GND". Others (Quectel RESERVED, module RFU) are kept open and not listed.
-_RESERVED_TO_GND = ((re.compile(r"W5500"), re.compile(r"RSVD\d*")), (re.compile(r"LIS2DH12|LIS3DH"), re.compile(r"RES\d*")))
+# (part, reserved-pin names, pin numbers or None for all): WIZnet W5500: RSVD pin 23 goes to ground; RSVD 38-42 are
+# left open in WIZnet's reference designs (two blind reviews ruled them fine). ST LIS2DH12/LIS3DH: RES "connect to
+# GND". Others (Quectel RESERVED, module RFU) are kept open and not listed.
+_RESERVED_TO_GND = ((re.compile(r"W5500"), re.compile(r"RSVD\d*"), {"23"}),
+                    (re.compile(r"LIS2DH12|LIS3DH"), re.compile(r"RES\d*"), None))
 
 
 def check_reserved_pins(snapshot: DesignSnapshot) -> list[Finding]:
     design = _Design(snapshot)
     findings = []
     for ic in design.of_kind("ic"):
-        names = next((pins for part, pins in _RESERVED_TO_GND if part.search(ic.value.upper())), None)
+        names, numbers = next(((pins, nums) for part, pins, nums in _RESERVED_TO_GND if part.search(ic.value.upper())),
+                              (None, None))
         if ic.dnp or names is None:
             continue
-        loose = [pin for pin in ic.pins if names.fullmatch(_name(pin)) and pin.net not in design.grounds]
+        loose = [pin for pin in ic.pins if names.fullmatch(_name(pin)) and pin.net not in design.grounds
+                 and (numbers is None or pin.number in numbers)]
         if loose:
             numbers = ", ".join(pin.number for pin in loose)
             findings.append(Finding(
                 "pin.input_floating", Severity.WARNING,
-                f"{ic.reference} ({ic.value}) reserved pins {numbers} are not tied to ground", (ic.reference,),
+                f"{ic.reference} ({ic.value}) reserved pin{'s' if len(loose) > 1 else ''} {numbers} "
+                f"{'are' if len(loose) > 1 else 'is'} not tied to ground", (ic.reference,),
                 tuple(dict.fromkeys(pin.net for pin in loose if pin.net))[:4],
                 f"{ic.reference} pins {numbers} ({_name(loose[0])}) are "
                 f"{'left open' if all(not p.net or p.net.startswith('unconnected-(') for p in loose) else 'not on ground'}; "
