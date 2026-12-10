@@ -11,7 +11,7 @@ voltage that is not stated.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from .audit_rules import _Design, _pin_text, is_supply_name, net_label, parse_resistance, two_terminal_nets
@@ -173,6 +173,9 @@ _LDOS = (
     # HT7333 (Holtek HT73xx Rev. 1.50, Jun 2016): 3.3 V type, dropout 90 mV typ at 40 mA, input voltage up to 12 V.
     # The -1/-2 suffix parts are Holtek's 30 V family and are left out.
     _Ldo(re.compile(r"HT7333(?![0-9]|[-_ ]?[12](?![0-9]))"), lambda m: 3.3, lambda vout: 0.09, 12.0),
+    # LD1117, STMicroelectronics LD1117 datasheet: fixed 1.2/1.8/2.5/3.3/5.0 V (LD1117S33 = 3.3 V); dropout 1 V typ at
+    # 800 mA (1.1 V at full load, lower at light load, so 1.0 V is used); absolute maximum input 15 V.
+    _Ldo(re.compile(r"LD1117[A-Z]{1,3}(12|18|25|33|50)(?!\d)"), lambda m: int(m.group(1)) / 10, lambda vout: 1.0, 15.0),
 )
 _LDO_IN = re.compile(r"V?IN|VI")
 _LDO_OUT = re.compile(r"V?OUT|VO")
@@ -225,6 +228,49 @@ def check_ldo_dropout(snapshot: DesignSnapshot) -> list[Finding]:
                 (ic.reference,), (in_net, out_net),
                 f"{ic.reference} ({ic.value}) allows at most {vin_max:g} V at the input, and {in_net} is {vin:g} V.",
                 "Step the rail down first (buck converter) or choose a regulator rated for this input."))
+    return findings + _battery_fed_1117(design)
+
+
+_BATTERY_PIN = re.compile(r"OUT\d*|V?SYS|V?BAT\+?|BATT?|VOUT")
+
+
+def _battery_fed_1117(design: _Design) -> list[Finding]:
+    """A 1117 (about 1.1 V dropout) whose input reaches a Li-ion charger's OUT/SYS/BAT pin through fuses, ferrites,
+    <=1 ohm resistors or diodes (two hops at most): on battery the input is the cell, 3.0-4.2 V, so a 3.3 V output
+    sags to about 2-3 V."""
+    from .audit_rules import _LI_CHARGER, _series_link
+    from .rules_power import _1117
+    findings = []
+    for ic in design.of_kind("ic", "other"):
+        vin = None if ic.dnp or not _1117.search(ic.value) else _single_net(ic, _LDO_IN)
+        if not vin:
+            continue
+        seen, front = {vin}, [vin]
+        for _ in range(2):
+            ahead = []
+            for net in front:
+                for comp, _ in design.nodes.get(net, ()):
+                    ends = two_terminal_nets(comp)
+                    if comp is ic or not ends or not (_series_link(design, comp) or design.kind[comp.reference] == "diode"):
+                        continue
+                    far = ends[1] if ends[0] == net else ends[0]
+                    if far not in seen:
+                        seen.add(far)
+                        ahead.append(far)
+            front = ahead
+        charger = next(((comp, pin) for net in seen for comp, pin in design.nodes.get(net, ())
+                        if comp is not ic and not comp.dnp and _LI_CHARGER.search(comp.value)
+                        and _BATTERY_PIN.fullmatch(_pin_name(pin))), None)
+        if charger:
+            chip, pin = charger
+            findings.append(Finding(
+                "power.ldo_dropout", Severity.WARNING,
+                f"{ic.reference} ({ic.value}) runs from {chip.reference} {pin.name}, which follows the battery",
+                (ic.reference, chip.reference), (vin,),
+                f"{ic.reference}'s input {vin} comes from {chip.reference} ({chip.value}) {pin.name}, which sits at the "
+                "Li-ion cell voltage (3.0-4.2 V) when no external power is present. A 1117 needs about 1.1 V of headroom, "
+                "so its 3.3 V output sags to roughly 2-3 V on battery.",
+                "Use a low-dropout regulator (AP2112, ME6211, RT9080: about 0.2 V) or a buck-boost for the 3.3 V rail."))
     return findings
 
 
@@ -244,6 +290,10 @@ _WROOM32 = re.compile(r"ESP32[-_ ]?WROOM[-_ ]?32")
 # RP2040, Raspberry Pi RP2040 datasheet (RP-008371-DS-1), section 2.8 Bootrom boot sequence: "Check if SPI CS pin is tied low
 # ('bootrom button'), and skip flash boot if so." The CS pin is QSPI_SS.
 _RP2040 = re.compile(r"(?<![A-Z0-9])RP2040(?![A-Z0-9])")
+# ESP32-C3, Espressif ESP32-C3 hardware design guidelines: GPIO2 and GPIO8 are strapping pins; download boot needs
+# GPIO8 = 1, and the reference design pulls both up with 10 kohm.
+_ESP32_C3 = re.compile(r"ESP32-?C3")
+_C3_STRAP = re.compile(r"(?:GPIO|IO)(?:2|8)")
 _RP2040_SS = re.compile(r"QSPI_?(?:SS|CS)N?")
 # Parts that legitimately share the ESP32 flash pins: SPI NOR flash and PSRAM.
 _MEMORY = re.compile(r"25[QLVF]\d|W25|GD25|MX25|IS25|XM25|FM25|EN25|BY25|ZD25|PY25|P25Q|N25Q|AT25|SST25|XT25|ZB25|BG25|S25FL|"
@@ -291,10 +341,63 @@ def _strap_finding(rule_ic: Component, pins: list[Pin], title: str, evidence: st
                    f"{rule_ic.reference} {', '.join(_pin_text(pin) for pin in pins)} {evidence}", fix)
 
 
+# Espressif: strap pins are latched when CHIP_PU/EN rises, so a strap must settle before EN does. A capacitor on the
+# boot strap (GPIO0; GPIO9 on the RISC-V parts) slows it: with an RC as slow as EN's, the chip can boot to download mode.
+_BOOT_STRAP = re.compile(r"(?:GPIO|IO)0|BOOT")
+_BOOT_STRAP_RISCV = re.compile(r"(?:GPIO|IO)9")
+_RISCV_ESP = re.compile(r"ESP32-?(?:C[2356]|H2)", re.IGNORECASE)
+_EN_PIN = re.compile(r"EN|CHIP_?PU|CHIP_?EN")
+_INTERNAL_PULLUP_OHMS = 45000.0
+
+
+def _rc(design: _Design, net: str) -> tuple[float, float | None]:
+    """(farads to ground, smallest pull-up ohms to a supply) on net."""
+    from .bom import parse_value
+    farads, pullups = 0.0, []
+    for comp, _ in design.nodes.get(net, ()):
+        ends = two_terminal_nets(comp) or ()
+        if design.kind[comp.reference] == "capacitor" and any(end in design.grounds for end in ends):
+            farads += float(value.value) if (value := parse_value(comp.value, "capacitor")) else 0.0
+        elif design.kind[comp.reference] == "resistor" and any(end in design.supplies for end in ends if end != net):
+            if (ohms := parse_resistance(comp.value)) is not None:
+                pullups.append(float(ohms))
+    return farads, (min(pullups) if pullups else None)
+
+
+def _slow_boot_strap(design: _Design, ic: Component) -> Finding | None:
+    strap = _BOOT_STRAP_RISCV if _RISCV_ESP.search(ic.value) else _BOOT_STRAP
+    pin = next((p for p in ic.pins if p.net and p.net not in design.grounds and any(strap.fullmatch(t) for t in _tokens(p))), None)
+    en = next((p.net for p in ic.pins if p.net and _EN_PIN.fullmatch(_pin_name(p))), None)
+    if pin is None:
+        return None
+    farads, ohms = _rc(design, pin.net)
+    if farads < 10e-9:
+        return None
+    tau = farads * (ohms or _INTERNAL_PULLUP_OHMS)
+    en_farads, en_ohms = _rc(design, en) if en else (0.0, None)
+    # A cap on EN with no pull-up here: modules carry their own (10 kOhm on WROOM/MINI modules).
+    en_tau = en_farads * (en_ohms or 10000.0) if en_farads else None
+    if en_tau is not None and tau < 0.4 * en_tau or en_tau is None and tau < 1e-3:
+        return None
+    pull = f"{ohms / 1000:g} kΩ" if ohms else "the internal ~45 kΩ pull-up"
+    against = (f"EN's RC is about {en_tau * 1000:.2g} ms" if en_tau else "EN has no RC delay")
+    finding = _strap_finding(
+        ic, [pin], "boot strap has a capacitor that can delay it past EN",
+        f"is the boot-mode strap and has {farads * 1e9:g} nF to ground with {pull}, an RC of about {tau * 1000:.2g} ms, "
+        f"while {against}. The strap is latched when EN rises, so it can still be low and the chip boots into "
+        "download mode instead of the application.",
+        "Remove the capacitor (or make it 1 nF or less), or give EN a clearly slower RC than the strap.")
+    # As slow as EN (or EN has no delay) it is a real race; somewhat faster than EN it is a margin note.
+    return finding if en_tau is None or tau >= en_tau else replace(finding, severity=Severity.INFO)
+
+
 def check_strap_pins(snapshot: DesignSnapshot) -> list[Finding]:
     """ESP32 flash pins / GPIO0 / GPIO12 and RP2040 QSPI_SS wired against the datasheet's boot rules."""
     design = _Design(snapshot)
     findings = []
+    for ic in design.of_kind("ic", "module"):
+        if not ic.dnp and "ESP32" in ic.value.upper() and (slow := _slow_boot_strap(design, ic)):
+            findings.append(slow)
     for ic in snapshot.components:
         if ic.dnp:
             continue
@@ -324,6 +427,15 @@ def check_strap_pins(snapshot: DesignSnapshot) -> list[Finding]:
                     "is the VDD_SDIO voltage strap (MTDI high at reset selects the 1.8 V regulator), and it is tied or "
                     "pulled high; the module's 3.3 V flash then fails to boot.",
                     "Remove the pull-up (keep GPIO12 low or open at reset), or burn the VDD_SDIO eFuse for 3.3 V."))
+        if _ESP32_C3.search(text):
+            loose = [pin for pin in ic.pins if any(_C3_STRAP.fullmatch(t) for t in _tokens(pin))
+                     and not (pin.net and not pin.no_connect and _tied_high(design, pin.net))]
+            if loose:
+                findings.append(_strap_finding(
+                    ic, [pin for pin in loose if pin.net] or loose, "boot straps GPIO2/GPIO8 are not pulled high",
+                    "is a boot-strap pin with no pull-up to 3V3; serial download needs GPIO8 high (and Espressif pulls "
+                    "GPIO2 high too), so flashing over UART can fail depending on what the pin's other connections do.",
+                    "Add 10 kohm pull-ups from GPIO2 and GPIO8 to 3V3, as Espressif's reference design does."))
         if _RP2040.search(text):
             ss = [pin for pin in live if _RP2040_SS.fullmatch(_pin_name(pin)) and pin.net in design.grounds]
             if ss:
@@ -340,3 +452,85 @@ TABLE_RULES = {
     "mcu.strap_pins": check_strap_pins,
     "power.ldo_dropout": check_ldo_dropout,
 }
+
+
+# --- protection.tvs_standoff ---------------------------------------------------------------------
+
+# Unidirectional/bidirectional TVS families whose number is the stand-off (working) voltage.
+_TVS = re.compile(r"(?:SMAJ|SMBJ|SMCJ|SMDJ|SMF|SMLJ|SM6T|P4SMA|P6SMB|1SMA|SMA6J)(\d+(?:\.\d+)?)C?A?(?:[-_].*)?")
+
+
+def _rail_volts(net: str) -> float | None:
+    """_stated_volts, plus names with a DC suffix (5VDC, 12V_DC, 3V3DC)."""
+    stated = _stated_volts(net)
+    if stated is not None:
+        return stated
+    name = net.rsplit("/", 1)[-1].upper().lstrip("+")
+    if match := re.fullmatch(r"(\d+)V(\d+)?[_-]?DC", name):
+        return float(f"{match.group(1)}.{match.group(2) or 0}")
+    if match := re.fullmatch(r"(\d+(?:\.\d+)?)V[_-]?DC", name):
+        return float(match.group(1))
+    return None
+
+
+def check_tvs_standoff(snapshot: DesignSnapshot) -> list[Finding]:
+    """A TVS from a rail to ground whose stand-off voltage is below the rail's normal voltage: it conducts in
+    normal use, heats up and fails short (or trips the fuse ahead of it). The rail voltage comes from its name, or
+    from a fixed LDO it feeds (its output plus dropout)."""
+    design = _power_design(snapshot)
+    floor: dict[str, tuple[float, str]] = {}
+    for ic in design.of_kind("ic", "other"):
+        vin, out = _single_net(ic, _LDO_IN), _single_net(ic, _LDO_OUT)
+        spec = None if ic.dnp else _ldo_of(ic)
+        if spec is None and not ic.dnp and out and (stated := _rail_volts(out)) is not None:
+            # A known family without the voltage in its value (NCP1117 on a 5V rail): the output net says it.
+            # Any maker's 1117 (NCP/LM/AZ/LD/AMS1117) drops about 1 V at load, like the table's AMS/LD1117 entries.
+            if re.search(r"(?:NCP|LM|AZ|LD|AMS|SPX|TLV|UA|IRU)1117", _text(ic)):
+                spec = (stated, 1.0, 15.0)
+        if spec and vin:
+            vout, dropout, _ = spec
+            need = vout + (dropout or 0)
+            if need > floor.get(vin, (0, ""))[0]:
+                floor[vin] = (need, f"{ic.reference} ({ic.value}) needs at least {need:g} V at its input")
+    # One step back through a series diode (anode side sits a diode drop higher) or a fuse/ferrite/link.
+    for net, (need, why) in list(floor.items()):
+        for comp, _ in design.nodes.get(net, ()):
+            if len(comp.pins) != 2 or comp.dnp:
+                continue
+            other = next((p.net for p in comp.pins if p.net != net), None)
+            kind = design.kind.get(comp.reference)
+            if other is None or other in floor or other in design.grounds:
+                continue
+            if kind == "diode" and not _TVS.fullmatch(re.sub(r"\s+", "", comp.value).upper()):
+                # Named K/CATHODE, else KiCad's diode symbols put the cathode on pin 1.
+                cathode = next((p.net for p in comp.pins if re.fullmatch(r"K|CATHODE", _pin_name(p))),
+                               next((p.net for p in comp.pins if p.number == "1" and not _pin_name(p)), None))
+                if cathode == net:
+                    drop = 0.3 if re.search(r"(?i)58[12]\d|SS\d|SK\d|BAT|SCHOTTKY|MBR|B\d{3}", comp.value) else 0.6
+                    floor[other] = (need + drop, f"{why}, so {other} must be at least {need + drop:g} V to feed it "
+                                                 f"through {comp.reference} ({comp.value})")
+            elif kind in {"fuse", "ferrite"}:
+                floor[other] = (need, f"{why}, fed through {comp.reference}")
+    findings = []
+    for comp in snapshot.components:
+        if comp.dnp or design.kind.get(comp.reference) != "diode" or len(comp.pins) != 2:
+            continue
+        texts = [comp.value, *(v for k, v in comp.fields.items() if isinstance(v, str))]
+        match = next((m for t in texts if (m := _TVS.fullmatch(re.sub(r"\s+", "", t).upper()))), None)
+        nets = [pin.net for pin in comp.pins]
+        if not match or sum(net in design.grounds for net in nets) != 1:
+            continue
+        rail = next(net for net in nets if net not in design.grounds)
+        standoff = float(match.group(1))
+        stated = _rail_volts(rail)
+        vmin, why = (stated, f"{rail} is a {stated:g} V rail") if stated is not None else floor.get(rail, (None, ""))
+        if vmin is None or standoff >= vmin - 0.05:
+            continue
+        findings.append(Finding(
+            "protection.tvs_standoff", Severity.ERROR,
+            f"{comp.reference} ({match.group(0)}) stands off only {standoff:g} V on {rail}", (comp.reference,), (rail,),
+            f"{comp.reference} is a {standoff:g} V stand-off TVS from {rail} to ground, but {why}: in normal use it "
+            "conducts, overheats and fails short or trips the fuse ahead of it.",
+            f"Choose a TVS whose stand-off voltage is at or above the highest normal voltage on {rail} (e.g. SMAJ15A "
+            "for a 12 V input)."))
+    return findings

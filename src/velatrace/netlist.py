@@ -64,6 +64,8 @@ def read_xml_netlist(path: Path) -> DesignSnapshot:
         source = comp.find("libsource")  # the symbol this part was placed from, e.g. Device:R_Small
         if source is not None and source.get("part"):
             fields.setdefault("lib_id", f"{source.get('lib', '')}:{source.get('part')}")
+        if comp.find("./property[@name='exclude_from_board']") is not None:   # a symbol with no part on the PCB
+            fields.setdefault("exclude_from_board", "yes")
         components.append(Component(ref, comp.findtext("value", ""), comp.findtext("footprint", ""),
                                     tuple(by_ref.get(ref, ())), fields,
                                     dnp=comp.find("./property[@name='dnp']") is not None))

@@ -302,9 +302,8 @@ class BomPrecisionTests(unittest.TestCase):
         parts = (two_pin("C1", "1uF, 25V", C1206, "+3V3", "GND", **mpn),
                  two_pin("C2", "1uF, 50V", C1206, "/VGH", "GND", **mpn),
                  two_pin("C3", "1uF, 10V", C1206, "/VGL", "GND", **mpn))
-        [finding] = rules(bom_findings(snapshot(*parts)), "bom.value_normalise")
-        self.assertEqual(finding.refs, ("C1", "C2", "C3"))
-        self.assertIn("CL31B105KBHNFNE", finding.evidence)
+        # One part number on all: the rating notes differ, the order is one line.
+        self.assertEqual(rules(bom_findings(snapshot(*parts)), "bom.value_normalise"), [])
         generic = tuple(two_pin(p.reference, p.value, C1206, "+3V3", "GND") for p in parts)
         self.assertEqual(rules(bom_findings(snapshot(*generic)), "bom.value_normalise"), [])
 
@@ -341,6 +340,8 @@ class BomPrecisionTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(parse_value(text, kind).value, value)
         self.assertEqual(parse_value("100 nF 50V", "capacitor").voltage, Decimal(50))
+        self.assertEqual(parse_value("10uFx16V", "capacitor").voltage, Decimal(16))   # value x voltage
+        self.assertIsNone(parse_value("4x4", "capacitor"))
         self.assertTrue(parse_value("1k 0402 Resistor", "resistor").compatible(
             parse_value("1K 0402", "resistor")))
         for text, kind in (("4,7uF", "resistor"), ("10 V", "capacitor"), ("4k7F", "resistor"),
@@ -460,11 +461,14 @@ class RecallTests(unittest.TestCase):
 
     def test_same_order_code_makes_rating_text_a_spelling_difference(self):
         for field in ({"LCSC": "C25803"}, {"MPN": "RC0603FR-07100KL"}):
+            self.assertEqual(rules(bom_findings(snapshot(
+                two_pin("R1", "100k", R0603, "+3V3", "/SDA", **field),
+                two_pin("R2", "100k 1%", R0603, "+3V3", "/SCL", **field))), "bom.value_normalise"), [])
+            # A pure spelling difference on one part number is still two BOM lines.
             [finding] = rules(bom_findings(snapshot(
                 two_pin("R1", "100k", R0603, "+3V3", "/SDA", **field),
-                two_pin("R2", "100k 1%", R0603, "+3V3", "/SCL", **field))), "bom.value_normalise")
+                two_pin("R2", "100K", R0603, "+3V3", "/SCL", **field))), "bom.value_normalise")
             self.assertEqual(finding.refs, ("R1", "R2"))
-            self.assertIn("rating combinations", finding.evidence)
         self.assertEqual(rules(bom_findings(snapshot(
             two_pin("R1", "100k", R0603, "+3V3", "/SDA"),
             two_pin("R2", "100k 1%", R0603, "+3V3", "/SCL"))), "bom.value_normalise"), [])
@@ -533,3 +537,14 @@ def test_package_merge_ignores_a_footprint_that_differs_only_in_library_name():
 def test_snapeda_mp_field_is_an_mpn():
     from velatrace.bom import mpn_of
     assert mpn_of(Component("D14", "ESD", "Diode_SMD:D_0402", (), {"MP": "ESDALC6V1-1U2"})) == "ESDALC6V1-1U2"
+
+
+def test_library_style_kind_value_size_names():
+    from decimal import Decimal
+    from velatrace.audit_rules import parse_resistance
+    from velatrace.bom import parse_value
+    assert parse_value("R-470R-0402", "resistor").value == Decimal("470")
+    assert parse_value("C-1u-0402", "capacitor").value == Decimal("1e-6")
+    assert parse_value("C-1u-0402", "resistor") is None  # the kind letter must match
+    assert parse_resistance("R-4k7-0603") == Decimal("4700")
+    assert parse_resistance("C-100n-0402") is None

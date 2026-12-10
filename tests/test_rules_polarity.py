@@ -2,6 +2,7 @@
 import pytest
 
 from test_audit_rules import design, part, rules
+from velatrace.findings import Severity
 
 
 def found(prefix, *parts):
@@ -243,10 +244,52 @@ def test_dnp_parts_are_quiet():
     assert found("power.rail_voltage_mismatch", dnp) == []
 
 
-def test_plain_c_symbol_with_polarized_footprint_and_unnamed_pins_is_quiet():
-    assert found("polarity.reversed", cap("GND", "+5V", lib="Device:C", pn="", nn="")) == []
+def test_plain_c_symbol_on_polarized_footprint_reads_pad_one_as_plus():
+    # The footprint's pad 1 carries the + mark the part is fitted by, whatever the symbol shows.
+    hits = rules(design(cap("GND", "+5V", lib="Device:C", pn="", nn="")), "polarity.reversed")
+    assert [(f.severity, f.refs, f.nets) for f in hits] == [(Severity.WARNING, ("C1",), ("GND", "+5V"))]
+    tpa = cap("GND_PWR", "PVCC_PWR", lib="Device:C", footprint="Capacitor_THT:CP_Axial_L11.0mm_D5.0mm_P18.00mm_Horizontal",
+              pn="", nn="")
+    amp = part("U1", "TPA3116D2", "Package_SO:HTSSOP-32", ("1", "PVCC_PWR", "PVCC", "power_in"),
+               ("2", "GND_PWR", "GND", "power_in"))
+    assert found("polarity.reversed", tpa, amp) == ["polarity.reversed"]
+
+
+@pytest.mark.parametrize("pos,neg,footprint", [
+    ("+5V", "GND", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),       # the right way round
+    ("GND", "-12V", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),      # negative rail
+    ("GND", "SIG", "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm"),       # not a supply
+    ("GND", "+5V", "Capacitor_SMD:C_0805_2012Metric"),              # non-polar footprint
+])
+def test_plain_c_symbol_quiet_cases(pos, neg, footprint):
+    assert found("polarity.reversed", cap(pos, neg, lib="Device:C", footprint=footprint, pn="", nn="")) == []
 
 
 @pytest.mark.parametrize("pin", ["U3VDD10", "U2VDD10", "5VSB", "3VDD"])
 def test_letters_after_the_v_are_not_a_voltage(pin):
     assert found("power.rail_voltage_mismatch", chip(pin, "+1V0")) == []
+
+
+def test_rail_label_contradicted_by_its_fixed_regulator_is_not_a_mismatch():
+    ldo = part("U5", "LD1117S33TR", "Package_TO_SOT_SMD:SOT-223-3_TabPin2", ("1", "GND", "GND", "power_in"),
+               ("2", "+3V0", "VO", "power_out"), ("3", "+5V", "VI", "power_in"))
+    mcu = part("U6", "ESP32-S3-WROOM-1", "RF_Module:ESP32-S3-WROOM-1", ("2", "+3V0", "3V3", "power_in"),
+               ("1", "GND", "GND", "power_in"))
+    assert found("power.rail_voltage_mismatch", ldo, mcu) == []
+    assert found("power.rail_voltage_mismatch", mcu) == ["power.rail_voltage_mismatch"]
+
+
+def _relay_indicator(led_part, emitter="GND"):
+    resistor = part("R11", "330R", "Resistor_SMD:R_0603_1608Metric", ("1", "+5V"), ("2", "LEDK"))
+    switch = part("Q1", "S8050", "Package_TO_SOT_SMD:SOT-23", ("1", "COIL", "C"), ("2", "BASE", "B"), ("3", emitter, "E"))
+    return design(led_part, resistor, switch)
+
+
+def test_led_cathode_fed_from_rail_anode_on_low_side_switch_is_info():
+    hits = rules(_relay_indicator(led("COIL", "LEDK", ref="D2")), "polarity.reversed")
+    assert [(f.refs, f.severity) for f in hits] == [(("D2", "R11", "Q1"), Severity.INFO)]
+
+
+def test_led_behind_switch_quiet_when_forward_or_switch_not_to_ground():
+    assert rules(_relay_indicator(led("LEDK", "COIL", ref="D2")), "polarity.reversed") == []
+    assert rules(_relay_indicator(led("COIL", "LEDK", ref="D2"), emitter="OUT"), "polarity.reversed") == []

@@ -11,10 +11,12 @@ jumper, resistor up to 1 kOhm) from it, and a part marked DNP still counts: the 
 """
 from __future__ import annotations
 
+from decimal import Decimal
 import re
 
 from .audit_rules import (Check, _Design, _base_type, _is_return, _pin_text, parse_resistance, terminals,
                           two_terminal_nets)
+from .bom import parse_value
 from .findings import Finding, Severity
 from .models import Component, DesignSnapshot, Pin
 
@@ -172,18 +174,23 @@ def _regulator_outputs(design: _Design, ic: Component) -> list[Pin]:
 
 
 def check_reg_out_cap_missing(snapshot: DesignSnapshot) -> list[Finding]:
-    """Linear regulators whose output net has no capacitor to ground anywhere."""
+    """Linear regulators whose output net has no capacitor to ground anywhere, or a 1117 with under 10 uF."""
     design = _power_design(snapshot)
-    findings = []
+    findings, small = [], {}
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue
-        bare = {}
+        bare: dict[str, Pin] = {}
         for pin in _regulator_outputs(design, ic):
             if pin.net in design.grounds or _alone(design, pin, ic):
                 continue  # grounded, or not wired to anything: not a powered output
-            if not _caps_to_ground(design, _group(design, pin.net)):
+            caps = _caps_to_ground(design, _group(design, pin.net))
+            if not caps:
                 bare.setdefault(pin.net, pin)
+            elif (need := _min_out_cap(ic)) and pin.net not in small:
+                total = sum((v.value for comp in caps if (v := parse_value(comp.value, "capacitor"))), Decimal(0))
+                if 0 < total < need:
+                    small[pin.net] = (ic, pin, caps, total, need)
         for net, pin in bare.items():
             findings.append(Finding(
                 "power.reg_out_cap_missing", Severity.WARNING,
@@ -192,7 +199,29 @@ def check_reg_out_cap_missing(snapshot: DesignSnapshot) -> list[Finding]:
                 f"{ic.reference} {_pin_text(pin)} is the regulator output, and no capacitor connects {net} to ground.",
                 "Add the output capacitor the datasheet requires (typically 1 uF to 22 uF, mind the allowed ESR) "
                 "from the output to ground, right at the regulator; many linear regulators oscillate without it."))
+    for net, (ic, pin, caps, total, need) in small.items():
+        findings.append(Finding(
+            "power.reg_out_cap_missing", Severity.WARNING,
+            f"{ic.reference} ({ic.value}) has only {float(total) * 1e6:.3g} µF on its output {net}",
+            (ic.reference, *sorted(comp.reference for comp in caps)), (net,),
+            f"{', '.join(sorted(comp.reference for comp in caps))} add up to {float(total) * 1e6:.3g} µF on {net}; "
+            f"{ic.value} needs at least {float(need) * 1e6:.3g} µF on the output to stay stable"
+            + (" (AMS1117: 22 µF tantalum)." if _1117.search(ic.value) else "."),
+            f"Add at least {float(need) * 1e6:.3g} µF (with the ESR the datasheet allows) from the output to ground, "
+            "next to the regulator."))
     return findings
+
+
+# Any maker's 1117: an NPN-pass LDO whose output needs 10 uF or more (AMS1117 asks for 22 uF tantalum).
+_1117 = re.compile(r"(?:AMS|LM|LD|AZ|NCP|SPX|TLV|AP|UA|IRU)1117", re.IGNORECASE)
+# Datasheet minimum output capacitance for stability (TI LP2985 / LP2950, ST L4931, Microchip MIC5205: 2.2 uF;
+# TI LM2937: 10 uF).
+_MIN_OUT_CAP = ((_1117, Decimal("10e-6")), (re.compile(r"LM2937", re.IGNORECASE), Decimal("10e-6")),
+                (re.compile(r"LP2985|LP295[01]|L4931|MIC5205", re.IGNORECASE), Decimal("2.2e-6")))
+
+
+def _min_out_cap(ic: Component) -> Decimal | None:
+    return next((need for pattern, need in _MIN_OUT_CAP if pattern.search(ic.value)), None)
 
 
 # --- power.bootstrap_cap_missing --------------------------------------------------------------
@@ -201,10 +230,37 @@ _BOOT_PIN = re.compile(r"BST\d?|BOOT|BOOTSTRAP|CB|BS|BTST|BOOTCAP")
 _SWITCH_PIN = re.compile(r"SW\d?|LX\d?|PH|PHASE\d?|SWITCH\d?|SW_?[A-D]")
 
 
+# Gate-driver charge pumps (TMC22xx CPO/CPI, DRV88xx CP1/CP2, DRV83xx CPH/CPL) need a flying capacitor across the pair.
+_FLYING_PAIRS = (("CPO", "CPI"), ("CP1", "CP2"), ("CPH", "CPL"))
+
+
+def _flying_caps_missing(design) -> list[Finding]:
+    findings = []
+    for ic in design.of_kind("ic"):
+        pins = {_name(pin): pin for pin in ic.pins}
+        for a, b in _FLYING_PAIRS:
+            if ic.dnp or a not in pins or b not in pins:
+                continue
+            one, two = pins[a], pins[b]
+            if one.net and two.net and one.net != two.net and any(
+                    _is_cap(design, comp) and set(two_terminal_nets(comp) or ()) == {one.net, two.net}
+                    for comp, _ in design.nodes.get(one.net, ())):
+                continue
+            findings.append(Finding(
+                "power.bootstrap_cap_missing", Severity.WARNING,
+                f"{ic.reference} has no charge-pump capacitor between {a} and {b}", (ic.reference,),
+                tuple(net for net in (one.net, two.net) if net),
+                f"{ic.reference} ({ic.value}) {_pin_text(one)} and {_pin_text(two)} are its charge-pump pins, and no "
+                "capacitor connects them, so the high-side gate supply never builds up and the outputs do not switch.",
+                f"Fit the flying capacitor the datasheet gives between {a} and {b} (typically 10-22 nF, rated for the "
+                "motor supply)."))
+    return findings
+
+
 def check_bootstrap_cap_missing(snapshot: DesignSnapshot) -> list[Finding]:
     """Buck-converter bootstrap pins (BST, BOOT ...) with no capacitor to the switch node."""
     design = _power_design(snapshot)
-    findings = []
+    findings = _flying_caps_missing(design)
     for ic in design.of_kind("ic"):
         if ic.dnp:
             continue
@@ -261,6 +317,11 @@ def _exposed_pads(ic: Component) -> list[tuple[Pin, bool]]:
     return [(pin, True) for pin in ic.pins if pin.number == last and _PLAIN_GROUND.fullmatch(_name(pin))]
 
 
+# Parts whose datasheets ask for the exposed pad on ground: a no-connect flag there is a mistake, not a choice
+# (TP4056: the pad is the charger's heat path; MAX7456/AT7456E: "connect EP to GND").
+_EP_MUST_GROUND = re.compile(r"TP4056|MAX7456|AT7456")
+
+
 def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
     """Exposed pads the symbol calls a ground/thermal pad that are open or not on ground."""
     design = _power_design(snapshot, by_pins=False)
@@ -269,8 +330,11 @@ def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
         if ic.dnp:
             continue
         open_pads, wrong = [], []
+        flagged = []
         for pin, named_ground in _exposed_pads(ic):
             if pin.no_connect:
+                if _EP_MUST_GROUND.search(ic.value.upper()) and (not pin.net or _alone(design, pin, ic)):
+                    flagged.append(pin)
                 continue
             if not pin.net or _alone(design, pin, ic):
                 open_pads.append(pin)
@@ -290,6 +354,46 @@ def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
                     f"{ic.reference} {', '.join(_pin_text(pin) for pin in pins)} is the exposed/thermal pad and "
                     f"{why}" + (f" ({', '.join(sorted({pin.net for pin in pins}))})." if wrong is pins else "."),
                     fix))
+        if flagged:
+            findings.append(Finding(
+                "power.exposed_pad_floating", Severity.INFO,
+                f"{ic.reference} exposed pad {_names(flagged)} is flagged no-connect",
+                (ic.reference,), tuple(pin.net for pin in flagged if pin.net),
+                f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in flagged)} carries a no-connect "
+                f"flag, but the {ic.value} datasheet asks for the exposed pad to be soldered to ground: it is the "
+                "part's main heat path (and a ground connection).",
+                "Remove the no-connect flag and tie the pad to the ground plane with thermal vias."))
+    return findings
+
+
+# --- rtc.vbat_unconnected ---------------------------------------------------------------------
+
+_RTC_FAMILY = re.compile(r"(?<![A-Z0-9])(?:DS3231|DS3232|DS1307|DS1338|PCF8563|PCF85063|PCF85263|RV-?3028|RV-?8803|"
+                         r"MCP7940N|MCP79410|M41T62|BQ32000|ISL1208)")
+_RTC_BACKUP_PIN = re.compile(r"VBAT|VBACKUP|VBACK|VB|BAT")
+_RTC_GROUND_IF_UNUSED = re.compile(r"DS3231|DS3232|DS1307|DS1338")
+
+
+def check_rtc_vbat_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
+    """A real-time-clock IC whose backup supply pin is open (no net, unconnected net or no-connect flag)."""
+    design = _Design(snapshot)
+    findings = []
+    for ic in design.of_kind("ic"):
+        match = _RTC_FAMILY.search(ic.value.upper())
+        if ic.dnp or not match:
+            continue
+        pins = [pin for pin in ic.pins if _RTC_BACKUP_PIN.fullmatch(_name(pin))]
+        if not pins or any(pin.net and not pin.net.startswith("unconnected-(") and not pin.no_connect
+                           for pin in pins):
+            continue
+        pin = pins[0]
+        advice = ("ground (the datasheet says to ground VBAT when no battery is used)"
+                  if _RTC_GROUND_IF_UNUSED.search(match.group()) else "the supply if no backup is wanted")
+        findings.append(Finding(
+            "rtc.vbat_unconnected", Severity.WARNING,
+            f"{ic.reference} ({ic.value}) backup supply pin {_name(pin)} is not connected", (ic.reference,), (),
+            f"{ic.reference} {_pin_text(pin)} is the RTC's battery backup input and is left open.",
+            f"Connect it to a backup battery or supercap, or to {advice}."))
     return findings
 
 
@@ -298,4 +402,5 @@ POWER_RULES: dict[str, Check] = {
     "power.reg_out_cap_missing": check_reg_out_cap_missing,
     "power.bootstrap_cap_missing": check_bootstrap_cap_missing,
     "power.exposed_pad_floating": check_exposed_pad_floating,
+    "rtc.vbat_unconnected": check_rtc_vbat_unconnected,
 }
