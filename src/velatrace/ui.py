@@ -60,7 +60,7 @@ from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
 from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
                          paint_dot_grid, reveal, set_motion)
-from .ui_micro import TAG, GlideSelect, LatticeLoader
+from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
 from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
@@ -838,8 +838,7 @@ class MainWindow(QMainWindow):
         picker.addWidget(self.router_select)
         picker.addStretch()
         route_layout.addLayout(picker)
-        self.router_note = label(muted=True)
-        self.router_note.setWordWrap(True)
+        self.router_note = InlineHint()
         route_layout.addWidget(self.router_note)
         # One click reads the open board, checks it, exports its DSN and routes it.
         self.route_button = tip(QPushButton("Route board"), "")

@@ -6,13 +6,43 @@ import time
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QComboBox, QWidget
+from PySide6.QtWidgets import QComboBox, QLabel, QWidget
 
 from .ui_effects import motion_enabled
 from .ui_style import DANGER, _fade, colors
 
 TAG = Qt.ItemDataRole.UserRole + 7
 ROW, PAD, SHADOW, RADIUS = 32, 4, 10, 10
+# Tags drawn as tinted chips (Call Chip / Status Mark look), ink per theme (dark, light); other tags stay plain text.
+TONES = {"stable": ("#34D399", "#047857"), "experimental": ("#FBBF24", "#B45309")}
+DIM_TAGS = {"unavailable"}  # the row's label dims too; it stays clickable so its how-to-enable note can show
+
+
+def tone(tag, c):
+    """Chip ink for a tag, or None for a plain-text tag."""
+    if tag in DIM_TAGS:
+        return c["muted"]
+    pair = TONES.get(tag)
+    return QColor(pair[0] if c["fg"].lightness() > 128 else pair[1]) if pair else None
+
+
+def chip(painter, rect, text, ink):
+    """Small rounded chip right-aligned in rect: tinted fill, hairline edge, ink text."""
+    font = painter.font()
+    font.setPixelSize(10)
+    font.setBold(True)
+    painter.save()
+    painter.setFont(font)
+    width = painter.fontMetrics().horizontalAdvance(text) + 14
+    box = QRectF(rect.right() - width, rect.center().y() - 9, width, 18)
+    path = QPainterPath()
+    path.addRoundedRect(box, 9, 9)
+    painter.fillPath(path, _fade(ink, .16))
+    painter.setPen(QPen(_fade(ink, .45), 1))
+    painter.drawPath(path)
+    painter.setPen(ink)
+    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+    painter.restore()
 
 
 def _round(rect, radius):
@@ -82,7 +112,10 @@ class _Menu(QWidget):
 
     def pop(self):
         combo = self.combo
-        width = max(combo.width(), 176) + 2 * SHADOW
+        metrics = self.fontMetrics()  # wide enough for the longest label, its tag (or chip) and the check
+        need = max(metrics.horizontalAdvance(combo.itemText(row)) + metrics.horizontalAdvance(combo.itemData(row, TAG) or "")
+                   for row in range(combo.count())) + 2 * PAD + 20 + 30 + 24
+        width = max(combo.width(), 176, need) + 2 * SHADOW
         height = combo.count() * ROW + 2 * PAD + 2 * SHADOW
         below = combo.mapToGlobal(QPoint(-SHADOW, combo.height() + 4 - SHADOW))
         screen = (combo.screen() or QGuiApplication.primaryScreen()).availableGeometry()
@@ -196,11 +229,14 @@ class _Menu(QWidget):
         metrics = painter.fontMetrics()
         for row in range(self.combo.count()):
             rect = row_rect(self._top(row)).adjusted(10, 0, -10, 0)
-            on = self._enabled(row)
+            tag = self.combo.itemData(row, TAG) or ""
+            on = self._enabled(row) and tag not in DIM_TAGS
             painter.setPen(c["fg"] if on else c["muted"])
             painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.combo.itemText(row))
-            tag = self.combo.itemData(row, TAG) or ""
-            if tag:
+            ink = tone(tag, c)
+            if ink is not None:
+                chip(painter, rect.adjusted(0, 0, -20, 0), tag, ink)
+            elif tag:
                 painter.setPen(c["muted"])
                 painter.drawText(rect.adjusted(0, 0, -20, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
                                  metrics.elidedText(tag, Qt.TextElideMode.ElideRight, int(rect.width() / 2)))
@@ -278,3 +314,33 @@ class LatticeLoader(QWidget):
             painter.setBrush(_fade(ink, self._alpha(cell)))
             x, y = origin + (cell % 3) * (size + gap), origin + (cell // 3) * (size + gap)
             painter.drawEllipse(QRectF(x, y, size, size))
+
+
+class InlineHint(QLabel):
+    """Gentle inline note: a softly tinted rounded panel with a small "i" mark; plain QLabel API
+    (setText, setVisible), word-wrapped, muted ink."""
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("muted")
+        self.setWordWrap(True)
+        self.setContentsMargins(30, 7, 10, 7)
+
+    def paintEvent(self, event):
+        c = colors()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        panel = QPainterPath()
+        panel.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
+        painter.fillPath(panel, _fade(c["focus"], .08))
+        painter.setPen(QPen(_fade(c["focus"], .3), 1))
+        painter.drawPath(panel)
+        mark = QRectF(10, 9, 13, 13)
+        painter.setPen(QPen(c["focus"], 1.2))
+        painter.drawEllipse(mark)
+        font = painter.font()
+        font.setPixelSize(9)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "i")
+        painter.end()
+        super().paintEvent(event)

@@ -143,6 +143,19 @@ class UiStyleTests(unittest.TestCase):
             samples[choice] = luminance(backdrop.grab().toImage().pixelColor(5, backdrop.height() - 5))
         self.assertGreater(samples["Light"], samples["Dark"] + 100)
 
+    def test_router_tags_are_tinted_chips_and_the_note_is_an_inline_hint(self):
+        from velatrace.ui_micro import InlineHint, tone
+        from velatrace.ui_style import colors
+        c = colors()
+        stable, experimental = tone("stable", c), tone("experimental", c)
+        self.assertNotEqual(stable, experimental)
+        self.assertEqual(tone("unavailable", c), c["muted"])
+        self.assertIsNone(tone("live", c))  # other dropdowns keep plain tags
+        self.assertIsInstance(self.window.router_note, InlineHint)
+        self.window.router_select.showPopup()
+        self.window.router_select.menu.grab()  # chips paint without errors
+        self.window.router_select.menu.close()
+
     def test_glide_select_picks_with_keys_and_keeps_the_combo_api(self):
         combo = self.window.source
         self.assertIsInstance(combo, GlideSelect)
