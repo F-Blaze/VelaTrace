@@ -96,6 +96,15 @@ class CheckTests(unittest.TestCase):
         self.check(True, web, now=T0 + timedelta(hours=25))   # manual always fetches
         self.assertEqual(web.calls, 3)
 
+    def test_failed_auto_check_retries_when_back_online(self):
+        updates.set_auto_check(self.dir, True)
+        offline = Web(error=OSError("Network is unreachable"))
+        self.assertIn("Couldn't check", self.check(False, offline)["error"])
+        online = Web()
+        result = self.check(False, online, now=T0 + timedelta(minutes=5))   # next start, back online
+        self.assertEqual(online.calls, 1)
+        self.assertTrue(result["is_newer"])
+
     def test_corrupt_state_file_is_ignored(self):
         (self.dir / updates.STATE_FILE).write_text("{not json", encoding="utf-8")
         self.assertIsNone(updates.auto_check_setting(self.dir))

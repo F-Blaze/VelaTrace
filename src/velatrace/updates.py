@@ -156,6 +156,7 @@ def check_for_updates(config_dir: Path, manual: bool, *, current: str = __versio
             return result | {"current": current, "is_newer": is_newer(result["latest"], current),
                              "notes_markdown": str(result["notes_markdown"] or "")}
     result = fetch_latest(current, fetch)
-    state.update(checked_at=now.isoformat(), result=result)
-    _save(config_dir, state)
+    if not result["error"]:  # a failed (e.g. offline) check is retried at the next start, not a day later
+        state.update(checked_at=now.isoformat(), result=result)
+        _save(config_dir, state)
     return result
