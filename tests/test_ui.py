@@ -207,7 +207,7 @@ class UiTests(unittest.TestCase):
         self.assertIn("pending rule", self.window.status.text())
         self.window.routing = None
 
-    def ready_route_preview(self):
+    def ready_route_preview(self, router=None):
         from velatrace.dsn import DsnInput, ExportTicket, file_digest
         from velatrace.routing import RoutingSession, RoutingStage, ValidationReport, plan_digest
         board = Path(self.temp.name) / "board.kicad_pcb"
@@ -216,7 +216,7 @@ class UiTests(unittest.TestCase):
         path.write_text("synthetic DSN")
         dsn = DsnInput(path, file_digest(path), ExportTicket.begin(board),
                        frozenset({"N"}), frozenset({"F.Cu", "B.Cu"}))
-        router, validator, writer = Mock(), Mock(), Mock()
+        router, validator, writer = router or Mock(), Mock(), Mock()
         validator.supports.return_value = True
         session = RoutingSession(self.window.constraints, router, validator)
         session.command("/autoroute")
@@ -252,10 +252,10 @@ class UiTests(unittest.TestCase):
         self.assertIn("Applied 1 copper", self.window.canvas.accessibleDescription())
         self.assertTrue(self.window.route_summary.isHidden())
 
-    def start_route(self, validate=None, snapshot="snapshot"):
+    def start_route(self, validate=None, snapshot="snapshot", router=None):
         """Click Generate; returns once the preview is shown, with DRC gated on `release`."""
         from velatrace.routing import ValidationReport, plan_digest
-        session, router, validator, writer = self.ready_route_preview()
+        session, router, validator, writer = self.ready_route_preview(router)
         router.route.return_value = """(session board (base_design board.dsn)
             (routes (resolution um 10) (network_out
             (net N (wire (path F.Cu 2500 10000 20000 30000 40000))))))"""
@@ -303,6 +303,25 @@ class UiTests(unittest.TestCase):
         self.assertIn("Preview only", summary)
         self.assertIn("Approve and apply copper", summary)
         self.assertRegex(summary, r"Routing \d+\.\ds; preview \d+\.\ds; DRC \d+\.\ds")
+
+    def test_every_router_choice_waits_for_drc_and_approve_before_writing(self):
+        from velatrace.freerouting import Freerouting
+        from velatrace.routing import RoutingStage
+        from velatrace.vela_router import VelaRouter
+        for kind in (VelaRouter, Freerouting):
+            with self.subTest(router=kind.__name__):
+                session, router, validator, writer, release = self.start_route(router=Mock(spec=kind))
+                router.route.assert_called_once()
+                writer.apply.assert_not_called()  # preview only
+                self.assertFalse(self.window.approve_button.isEnabled())
+                release.set()
+                self.wait_drc()
+                writer.apply.assert_not_called()  # DRC passed; still nothing until Approve
+                self.assertTrue(self.window.approve_button.isEnabled())
+                self.window.approve_button.click()
+                self.wait_idle()
+                writer.apply.assert_called_once()
+                self.assertEqual(session.stage, RoutingStage.APPROVED)
 
     def test_reject_or_reroute_during_drc_discards_the_stale_result(self):
         from velatrace.routing import RoutingStage
@@ -718,8 +737,71 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertEqual(self.dialogs, [])
         self.assertEqual(len(checked), 1)
         self.assertTrue(window.ready)
-        self.assertNotIn("jar", vars(window.settings))
-        self.assertNotIn("java", vars(window.settings))
+        self.assertEqual(window.settings.router, "vela")  # the default; Java is never started
+        self.assertEqual(window.router_key, "vela")
+
+    def freerouting_paths(self):
+        import sys
+        jar = self.config / "freerouting-2.1.0.jar"
+        jar.write_bytes(b"not the pinned jar")
+        return str(jar), sys.executable  # any absolute native executable passes the cheap check
+
+    def test_router_choice_is_remembered_and_falls_back_when_it_cannot_start(self):
+        from velatrace import ui
+        from velatrace.freerouting import Freerouting
+        window = self.launch()
+        window.settings.freerouting_jar, window.settings.java = self.freerouting_paths()
+        with patch.object(Freerouting, "check_startup", lambda router: None):
+            window.select_router("freerouting")
+            self.settle(window)
+        self.assertIsInstance(window.router, Freerouting)
+        self.assertEqual(window.router_key, "freerouting")
+        saved = json.loads((self.config / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["router"], "freerouting")
+        # Next launch: the real check refuses the unpinned JAR; Vela-routing takes over, visibly.
+        window = self.launch()
+        self.assertEqual(window.settings.router, "freerouting")
+        self.assertIsInstance(window.router, ui.VelaRouter)
+        self.assertTrue(window.ready)
+        self.assertIn("Freerouting 2.1.0 unavailable", window.status.text())
+        self.assertIn("Using Vela-routing", window.status.text())
+        self.assertFalse(window.router_note.isHidden())
+        self.assertIn("Freerouting 2.1.0 unavailable", window.router_note.text())
+
+    def test_unavailable_routers_are_labelled_and_never_used(self):
+        from velatrace import ui
+        window = self.launch()
+        select = window.router_select
+        rows = {select.itemData(i): (select.itemText(i), select.itemData(i, ui.TAG)) for i in range(select.count())}
+        self.assertEqual(rows["vela"], ("Vela-routing · stable (default)", "stable"))
+        self.assertEqual(rows["freerouting"][1], "unavailable")  # no JAR configured
+        self.assertIn("experimental", rows["freerouting"][0])
+        self.assertEqual(rows["krt"][1], "unavailable")
+        for key, expected in (("krt", "benchmark fixtures"), ("freerouting", "Java 21")):
+            window.select_router(key)
+            self.settle(window)
+            self.assertIsInstance(window.router, ui.VelaRouter)
+            self.assertEqual(window.settings.router, "vela")
+            self.assertEqual(select.currentData(), "vela")
+            self.assertIn(expected, window.status.text())
+        self.assertFalse((self.config / "settings.json").exists() and
+                         json.loads((self.config / "settings.json").read_text(encoding="utf-8"))["router"] != "vela")
+
+    def test_setup_keeps_the_router_choice(self):
+        from velatrace.ui import SettingsDialog
+        window = self.launch()
+        window.settings.router = "freerouting"
+        dialog = SettingsDialog(window.settings, window)
+        self.assertEqual(dialog.value().router, "freerouting")
+        dialog.deleteLater()
+
+    def test_unknown_saved_router_loads_as_default(self):
+        from velatrace.ui import Settings
+        path = self.config / "settings.json"
+        path.write_text(json.dumps({"router": "mystery", "freerouting_jar": 5}), encoding="utf-8")
+        settings = Settings()
+        settings.load(path)
+        self.assertEqual((settings.router, settings.freerouting_jar), ("vela", ""))
 
     def test_audit_is_usable_and_routing_lock_is_explained_when_router_check_fails(self):
         from velatrace.errors import CapabilityError
