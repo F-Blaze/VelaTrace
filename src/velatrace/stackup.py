@@ -228,14 +228,15 @@ def _read_layer(node: list, copper: tuple[str, ...]) -> StackupLayer:
     return StackupLayer(name, kind, type_name, parts)
 
 
-def read_stackup(board_text: str) -> PhysicalStackup:
+def read_stackup(board_text: str | list) -> PhysicalStackup:
     """Read physical data without defaults. A missing stackup produces empty layers.
+    ``board_text`` may also be the already-parsed board (parse(text, kicad=True)): a large board parses in seconds.
 
     Missing thickness/permittivity remain None. Unsupported physical properties,
     contradictory copper lists, and malformed values raise ValidationError.
     General board thickness alone cannot supply a physical cross-section.
     """
-    board = parse(board_text, kicad=True)
+    board = board_text if isinstance(board_text, list) else parse(board_text, kicad=True)
     if board[0] != "kicad_pcb":
         raise ValidationError("Expected a KiCad board document.")
     copper = _declared_copper(board)

@@ -126,3 +126,20 @@ class ProviderConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LargeKicadBoardTests(unittest.TestCase):
+    def test_kicad_text_over_two_million_tokens_parses_but_specctra_stays_bounded(self):
+        from velatrace.errors import ValidationError
+        body = " (xy 1 2)" * 700_000   # 2.1 million tokens, about 6 MB: a zone-heavy board
+        root = parse("(kicad_pcb" + body + ")", kicad=True)
+        self.assertEqual((len(root), root[1], root[-1]), (700_001, ["xy", "1", "2"], ["xy", "1", "2"]))
+        with self.assertRaises(ValidationError):
+            parse("(pcb" + body + ")")
+
+    def test_kicad_parse_rejects_what_the_character_reader_rejected(self):
+        from velatrace.errors import ValidationError
+        for text in ['(a "open', "(a))", "(a) b", "a", "", "(a (b)", "(" * 81 + ")" * 81]:
+            with self.subTest(text=text[:20]), self.assertRaises(ValidationError):
+                parse(text, kicad=True)
+        self.assertEqual(parse('(a b"c d)', kicad=True), ["a", 'b"c', "d"])   # a quote inside a bare word

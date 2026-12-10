@@ -25,6 +25,8 @@ from dataclasses import replace
 from decimal import Decimal
 from math import dist
 import re
+import threading
+import time
 from importlib import import_module
 from typing import Callable, Iterable
 
@@ -1977,7 +1979,9 @@ def _routed_pairs(snapshot: DesignSnapshot) -> list:
 # an extra via between D+ and D- is far below what that link notices, so pair checks skip them.
 _FULL_SPEED_USB = re.compile(
     r"ESP32-?(?:S2|S3|C3|C5|C6|H2)|RP2040|RP2350|ATMEGA\d+U\d|AT90USB|ATSAMD|SAMD\d\d|STM32(?:F[0-4]|[GLCU]\d)|"
-    r"CH34[0-9]|CH9102|CH55\d|CH32V|CP21\d\d|PCM29\d\d|FT23[012][RXQ]|MCP2221|PIC1[68]F\d*K?5\d|GD32F")
+    r"CH34[0-9]|CH9102|CH55\d|CH32V|CP21\d\d|PCM29\d\d|FT23[012][RXQ]|MCP2221|PIC1[68]F\d*K?5\d|GD32F|"
+    r"NRF5[23]|STM32(?:WB|H5)|MCP22\d\d|CY7C652|FT20[01]X|TPS2575\d|ATXMEGA\d+A\dU|LPC11U|EFM8UB|ATSAML2|"
+    r"PIC32M[XM]|MAX3421|CH9329|CH9350|AT32F4|MK20D|MKL2[67]")
 
 
 _USB_LINE = re.compile(r"USB|D[+-]$|(?<![A-Z])(?:U?D[PMN]|D_?[PN])(?![A-Z])")
@@ -1987,10 +1991,11 @@ def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
     """The pair reaches ICs, and every IC on it is a full-speed-only USB device. The signal is
     followed through series resistors of up to 100 Ω, common-mode chokes and ESD arrays (by name,
     or any grounded U part of at most 6 pins and 4 signal nets): those are not the chip at the end.
-    Only USB lines qualify: named USB/D+/D-/DP/DM, or reaching a USB connector."""
+    Only USB lines qualify: named USB/D+/D-/DP/DM, reaching a USB connector, or on a pin named like one."""
     nets = {p, n}
     if not (any(_USB_LINE.search(net.rsplit("/", 1)[-1].upper()) for net in nets) or any(
-            part_kind(comp) == "connector" and "USB" in f"{comp.value} {comp.footprint}".upper() and comp.nets & nets
+            (part_kind(comp) == "connector" and "USB" in f"{comp.value} {comp.footprint}".upper() and comp.nets & nets)
+            or any(pin.net in nets and _USB_PIN.search(pin.name) for pin in comp.pins)   # /GPIO20 on a USB_D+ pin
             for comp in snapshot.components)):
         return False
     passed: set[str] = set()
@@ -2011,8 +2016,9 @@ def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
             else:
                 continue
             passed.add(comp.reference)
-    chips = [comp for comp in snapshot.components if comp.reference.upper().startswith(("U", "IC"))
-             and comp.reference not in passed and any(pin.net in nets for pin in comp.pins)]
+    # The chips at the end, by kind: a connector named USB1 is not one; a module named ESP32-S3-1 is.
+    chips = [comp for comp in snapshot.components if comp.reference not in passed and any(pin.net in nets for pin in comp.pins)
+             and (part_kind(comp) in {"ic", "module"} or _FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper()))]
     return bool(chips) and all(_FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper())
                                or _stm32_fs_pins(comp, nets) for comp in chips)
 
@@ -2086,8 +2092,6 @@ def check_pair_vias(snapshot: DesignSnapshot) -> list[Finding]:
 # A stretch of fast route this long with no reference fill under it is reported. Shorter breaks
 # (a pour cut around pads and vias near a chip) were judged harmless in every bench ruling (2026-11-05).
 GAP_MM = 8.0
-# Full-speed USB (12 Mbit/s, several-ns edges) is reported only over a longer unreferenced stretch.
-FULL_SPEED_GAP_MM = 15.0
 #                          (issue #62's rule of thumb, not measured)
 GAP_STEP_MM = 0.5        # sample spacing along a track for the fill check
 VIA_HOLE_MM = 0.5        # samples this close to one of the net's own vias sit in its antipad: skipped
@@ -2119,9 +2123,21 @@ def _through_series(snapshot: DesignSnapshot, nets: set[str]) -> set[str]:
 
 def _usb_pin_nets(snapshot: DesignSnapshot) -> set[str]:
     """Nets on a pin named like a USB data line (D+, D-, USB_DP ...) and those behind its series parts,
-    whatever the net is called (/GPIO19, /U5_IO2): the pin names say what a net named after an MCU pin is."""
-    return _through_series(snapshot, {pin.net for comp in snapshot.components for pin in comp.pins
-                                      if _USB_PIN.search(pin.name) and not is_ground(pin.net) and not is_supply_name(pin.net)})
+    whatever the net is called (/GPIO19, /U5_IO2): the pin names say what a net named after an MCU pin is.
+    A group the designer named otherwise (KBD_CLK on a USB-A socket used for PS/2, L_LINK_A on a USB-C
+    socket used for RS-485) is not USB."""
+    found: set[str] = set()
+    for seed in {pin.net for comp in snapshot.components for pin in comp.pins
+                 if _USB_PIN.search(pin.name) and not is_ground(pin.net) and not is_supply_name(pin.net)}:
+        group = _through_series(snapshot, {seed})
+        if not any(net_label(net) and not _USB_OR_PIN_NAME.search(net_label(net)) for net in group):
+            found |= group
+    return found
+
+
+# Net labels that may sit on a USB data line: USB/D+/D-/DP/DM words, or a name taken from an MCU pin.
+_USB_OR_PIN_NAME = re.compile(r"USB|D[+\-]|(?<![A-Z])U?D[PMN](?![A-Z])|D_?[PN](?![A-Z])|GPIO|(?<![A-Z])IO\d|"
+                              r"(?<![A-Z])P[A-Z]?\d|(?:^|_)U\d+_")
 
 
 # A net named CLK is a fast clock only with a source behind it: a crystal/oscillator part on the net, or
@@ -2159,6 +2175,7 @@ def _fast_nets(snapshot: DesignSnapshot) -> dict[str, str]:
     nets = ({net: "USB data" for net in _usb_pin_nets(snapshot)}
             | {net: "differential pair" for pair in found.pairs for net in pair} | guesses)
     return {net: guess for net, guess in nets.items() if not _CRYSTAL.search(net_label(net)) and net not in adapter
+            and not is_ground(net) and not is_supply_name(net)
             and not _CHIP_SELECT.search(net_label(net)) and not _SLOW_LINE.search(net_label(net))}
 
 
@@ -2231,8 +2248,9 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
     if any(is_ground(net) or is_supply_name(net) for net in copper.unfilled_nets):
         return []  # a ground/supply zone was saved unfilled: where the planes reach is unknown
     antennas = _antenna_nets(snapshot)
-    nets = {net: guess for net, guess in _fast_nets(snapshot).items() if net not in antennas}
-    full_speed = {net for net in nets if _full_speed_usb(snapshot, net, net)}
+    # Full-speed USB (12 Mbit/s, several-ns edges) works without a plane under it: not reported.
+    nets = {net: guess for net, guess in _fast_nets(snapshot).items()
+            if net not in antennas and not _full_speed_usb(snapshot, net, net)}
     fills: dict[str, list] = defaultdict(list)
     for zone in copper.zones:
         if is_ground(zone.net) or is_supply_name(zone.net):
@@ -2243,8 +2261,8 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
         holes[via.net].append(via.position)
     lengths: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     gaps: dict[str, list] = defaultdict(list)
-    uncovered: dict[str, float] = defaultdict(float)  # full-speed nets: all unreferenced length, any stretch
     for seg in copper.segments:
+        tick()
         model = copper.models.get(seg.layer)
         if seg.net not in nets or model is None or seg.layer in copper.planes:
             continue
@@ -2258,18 +2276,18 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
         polygons = [polygon for ref in refs for polygon in fills.get(ref, ())]
         for length, start in _gaps(seg, polygons, holes[seg.net]) if polygons else ():
             gaps[seg.net].append((seg.layer, refs, length, start))
-        if seg.net in full_speed and polygons:
-            uncovered[seg.net] += sum(length for length, _ in _gaps(seg, polygons, holes[seg.net], 0.0))
     findings = []
-    for net, rows in sorted(gaps.items()):
-        if net in full_speed and uncovered[net] <= FULL_SPEED_GAP_MM:
-            continue  # full-speed USB: only a long total stretch without a reference matters
-        total = sum(row[2] for row in rows)
+    units = _pair_units(copper)
+    for group in sorted({units.get(net, (net,)) for net in gaps}):
+        here = [net for net in group if net in gaps]
+        rows = [row for net in here for row in gaps[net]]
+        total = max(sum(row[2] for row in gaps[net]) for net in here)
         layer, refs, longest, (x, y) = max(rows, key=lambda row: row[2])
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
-            f"{net_label(net) or net} ({nets[net]}) runs {total:.1f} mm with no reference fill under it",
-            nets=(net,),
+            f"{_label(here)} ({nets[here[0]]}) {'run' if len(here) > 1 else 'runs'} {total:.1f} mm with no "
+            f"reference fill under {'them' if len(here) > 1 else 'it'}",
+            nets=tuple(here),
             evidence=f"{len(rows)} stretch{'es' if len(rows) > 1 else ''} longer than {GAP_MM:g} mm "
                      f"{'have' if len(rows) > 1 else 'has'} no ground/supply fill on "
                      f"{', '.join(sorted(refs, key=copper.layers.index))} under it; the longest, "
@@ -2278,14 +2296,15 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
                      "rate is not known.",
             fix="Extend the ground pour under the whole route, or move the line over solid copper. If it "
                 "must cross a split between two planes, add a stitching capacitor across it next to the line."))
-    for net, layers in sorted(lengths.items()):
-        if net in full_speed and sum(layers.values()) <= FULL_SPEED_GAP_MM:
-            continue
-        shown = ", ".join(f"{layer} {length:.1f} mm" for layer, length in sorted(layers.items()))
+    for group in sorted({units.get(net, (net,)) for net in lengths}):
+        here = [net for net in group if net in lengths]
+        shown = "; ".join(f"{net_label(net) or net}: " + ", ".join(f"{layer} {length:.1f} mm" for layer, length
+                                                                    in sorted(lengths[net].items())) for net in here)
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
-            f"{net_label(net) or net} ({nets[net]}) has no reference plane under it",
-            nets=(net,),
+            f"{_label(here)} ({nets[here[0]]}) {'have' if len(here) > 1 else 'has'} no reference plane under "
+            f"{'them' if len(here) > 1 else 'it'}",
+            nets=tuple(here),
             evidence=f"Routed on {shown}. No layer of this board was judged a solid ground/supply plane "
                      "(an inner power layer, or a ground/supply fill covering half the board), so the "
                      f"return current has no defined path. {_STALE_FILL} Estimate from net names; "
@@ -2293,6 +2312,17 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
             fix="Give the line a solid ground reference: a ground pour on the adjacent layer under its "
                 "whole route (on a 2-layer board, the other side), or move it next to a plane layer."))
     return findings
+
+
+def _pair_units(copper) -> dict[str, tuple[str, ...]]:
+    """net -> (positive, negative) for both lines of each likely differential pair: reported as one finding."""
+    from .copper import find_high_speed   # copper imports this module
+    pairs = find_high_speed({seg.net for seg in copper.segments if seg.net}, copper.net_classes).pairs
+    return {net: tuple(pair) for pair in pairs for net in pair}
+
+
+def _label(nets) -> str:
+    return " / ".join(net_label(net) or net for net in nets)
 
 
 def _references(copper, layer: str) -> frozenset[str]:
@@ -2336,8 +2366,14 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     copper = snapshot.copper
     if copper is None or not copper.planes:
         return []
-    # Full-speed USB (12 Mbit/s) does not notice a return via a few mm further away.
-    nets = {net: guess for net, guess in _fast_nets(snapshot).items() if not _full_speed_usb(snapshot, net, net)}
+    # Only lines whose edges are fast enough for a via's return detour to matter: differential pairs (USB high
+    # speed, HDMI, PCIe, MIPI ...) and RF. Not full-speed USB (12 Mbit/s), Ethernet line pairs (125 MBd behind
+    # magnetics), SD/QSPI buses or single-ended clocks: nanosecond edges do not notice a few mm of detour.
+    from .copper import find_high_speed   # copper imports this module
+    paired = {net for pair in find_high_speed({seg.net for seg in copper.segments if seg.net},
+                                              copper.net_classes).pairs for net in pair}
+    nets = {net: guess for net, guess in _fast_nets(snapshot).items()
+            if (net in paired or guess == "rf") and guess != "ethernet" and not _full_speed_usb(snapshot, net, net)}
     ends: dict[str, list] = defaultdict(list)
     for seg in copper.segments:
         if seg.net in nets:
@@ -2348,9 +2384,12 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     positioned = any(points for _, points in caps)
     cache: dict = {}
     findings = []
+    places: dict[tuple[tuple[str, ...], str, str], list] = defaultdict(list)   # one finding per pair (or net) and kind
+    units = _pair_units(copper)
     for via in copper.vias:
         if via.net not in nets:
             continue
+        tick()
         layers = {layer for point, layer in ends[via.net]
                   if layer in via.layers and dist(point, via.position) <= VIA_TOUCH_MM}
         refs = [_references(copper, layer) for layer in layers]
@@ -2359,21 +2398,15 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         planes = sorted(frozenset.union(*refs), key=copper.layers.index)
         plane_nets = {net for net in (_fill_net(copper, plane, via.position, cache) for plane in planes) if net}
         at = f"{via.position[0]:.2f}, {via.position[1]:.2f} mm"
-        hops = " to ".join(sorted(layers, key=copper.layers.index))
         label = net_label(via.net) or via.net
+        hops = " to ".join(sorted(layers, key=copper.layers.index))
         if len(plane_nets) > 1:
             if not positioned or any(pair <= plane_nets and any(dist(p, via.position) <= STITCH_CAP_MM
                                                                 for p in points) for pair, points in caps):
                 continue
             shown = " and ".join(sorted(plane_nets))
-            findings.append(Finding(
-                "hs.return.via", Severity.WARNING, f"{label} changes reference from {shown} at {at}",
-                nets=(via.net,),
-                evidence=f"Via {hops}: the layers reference {', '.join(planes)} ({shown}). A ground via "
-                         f"cannot carry the return between different nets, and no capacitor between {shown} "
-                         f"is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} Estimate; the data rate is not known.",
-                fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to the via, or keep the "
-                    "line on layers that reference the same plane."))
+            places[(units.get(via.net, (via.net,)), "split", shown)].append(
+                (at, f"{label} via {hops} at {at}: the layers reference {', '.join(planes)} ({shown})", via.net))
             continue
         near = [other for other in copper.vias if other is not via and set(planes) <= set(other.layers)
                 and (other.net in plane_nets if plane_nets else is_ground(other.net))
@@ -2381,14 +2414,33 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         if near:
             continue
         shown = next(iter(plane_nets)) if plane_nets else "ground"
-        findings.append(Finding(
-            "hs.return.via", Severity.WARNING, f"{label} changes layers with no {shown} via nearby at {at}",
-            nets=(via.net,),
-            evidence=f"Via {hops}: the signal moves from a layer referenced to {planes[0]} to one referenced "
-                     f"to {planes[-1]}, and no {shown} via joining those planes is within {RETURN_VIA_MM:g} mm, "
-                     f"so the return current detours to the nearest one. {_STALE_FILL} "
-                     "Estimate; the data rate is not known.",
-            fix=f"Place a {shown} via right next to the signal via (one per via, or one shared by a pair)."))
+        places[(units.get(via.net, (via.net,)), "via", shown)].append(
+            (at, f"{label} via {hops} at {at}: from a layer referenced to {planes[0]} to one referenced to "
+                 f"{planes[-1]}", via.net))
+    for (group, kind, shown), rows in places.items():
+        here = tuple(net for net in group if any(row[2] == net for row in rows))
+        label, net = _label(here), here
+        where = rows[0][0] if len(rows) == 1 else f"{len(rows)} places"
+        listed = "; ".join(text for _, text, _ in rows[:4]) + ("; ..." if len(rows) > 4 else "")
+        if kind == "split":
+            findings.append(Finding(
+                "hs.return.via", Severity.WARNING,
+                f"{label} {'change' if len(here) > 1 else 'changes'} reference from {shown} at {where}",
+                nets=net,
+                evidence=f"{listed}. A ground via cannot carry the return between different "
+                         f"nets, and no capacitor between {shown} is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} "
+                         "Estimate; the data rate is not known.",
+                fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to each via, or keep the "
+                    "line on layers that reference the same plane."))
+        else:
+            findings.append(Finding(
+                "hs.return.via", Severity.WARNING,
+                f"{label} {'change' if len(here) > 1 else 'changes'} layers with no {shown} via nearby at {where}",
+                nets=net,
+                evidence=f"{listed}. No {shown} via joining those planes is within "
+                         f"{RETURN_VIA_MM:g} mm, so the return current detours to the nearest one. {_STALE_FILL} "
+                         "Estimate; the data rate is not known.",
+                fix=f"Place a {shown} via right next to each signal via (one per via, or one shared by a pair)."))
     return findings
 
 
@@ -2510,9 +2562,12 @@ INFO_RULES = frozenset({"decoupling.far", "decoupling.missing", "value.missing",
 # D); it stays Info through INFO_RULES.
 BETA_RULES = frozenset({"i2c.pullup.missing",
                         "net.single_pin", "pin.input_floating",
-                        # High-speed checks: not yet measured on unseen boards.
+                        # High-speed checks: measured 2026-12 on 1,055 held-out boards (blind rulings,
+                        # docs/benchmarks/heavy-rules-2026-12.md): no_plane 11/31, via 8/28, pair.vias 1/30,
+                        # pair.skew 1/4 real. Mostly true but harmless: the board does not say how fast a line runs.
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
-                        # Footprint-fit checks: starting tolerances, not yet measured.
+                        # Footprint-fit checks: same round, pad_count 1/9 and pin_order 0/4 real; pitch, layout and
+                        # mount_type gave no finding on the held-out boards (unmeasured).
                         "fit.pad_count", "fit.mount_type", "fit.layout", "fit.pitch", "fit.pin_order",
                         "fit.unverified",
                         # PCB copper checks (2026-11): not yet measured on unseen boards.
@@ -2538,19 +2593,58 @@ BETA_RULES = frozenset({"i2c.pullup.missing",
 EXPERIMENTAL_RULES = frozenset(rule for rule in BETA_RULES if not rule.startswith(("hs.", "fit.", "pcb.")))
 
 
+# The heavy checks stop at this limit and say which ones did not finish (a check never hangs the window).
+HEAVY_TIME_LIMIT_S = 120.0
+
+
+class TimeLimit(Exception):
+    """The heavy checks ran past their time limit (raised by tick() inside long loops)."""
+
+
+_clock = threading.local()
+
+
+def tick() -> None:
+    """Called inside the long loops of heavy checks: raises TimeLimit once run_heavy's deadline has passed."""
+    end = getattr(_clock, "end", None)
+    if end is not None and time.monotonic() > end:
+        raise TimeLimit
+
+
+# Shown under the "Heavy checks" heading: every hs.*/fit.* rule is still experimental (BETA_RULES).
+HEAVY_NOTE = ("Experimental: on 1,055 boards these notes pointed at a real problem about 1 time in 3 or less. "
+              "Most were true but harmless, because the board does not say how fast each signal runs. "
+              "Treat them as places to look, not errors.")
+
+
 def experimental_note(count: int) -> str:
     return f"{count} beta note{'s' if count != 1 else ''} hidden (Setup → Hide beta checks is on)"
 
 
-def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check]) -> list[Finding]:
+def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check],
+         deadline: float | None = None) -> list[Finding]:
     findings: list[Finding] = []
+    stopped: list[str] = []
     for name, check in [*checks.items(), *((getattr(provider, "__name__", "extra"), provider)
                                            for provider in providers)]:
+        if deadline is not None and time.monotonic() > deadline:
+            stopped.append(name)
+            continue
         try:
             findings.extend(check(snapshot))
+        except TimeLimit:
+            stopped.append(name)
         except Exception as exc:  # a check bug must not block the rest of the audit
             findings.append(Finding("audit.check_failed", Severity.INFO,
                                     f"The {name} check could not run", evidence=str(exc) or type(exc).__name__))
+    if stopped:
+        findings.append(Finding(
+            "audit.time_limit", Severity.INFO,
+            f"Heavy checks stopped at the time limit; {len(stopped)} did not finish",
+            evidence=f"Not finished on this board: {', '.join(stopped)}. These report nothing this time; "
+                     "every other heavy result shown is complete. Nothing on the board was changed.",
+            fix="Run heavy checks again with fewer programs open. If they stop again, this board is larger "
+                "than these checks can cover in the time allowed."))
     return sort_findings([replace(item, severity=Severity.INFO) if item.rule in BETA_RULES or item.rule in INFO_RULES
                           else item
                           for item in findings])
@@ -2571,9 +2665,15 @@ def run_rules(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None
     return [item for item in found if item.rule not in EXPERIMENTAL_RULES]
 
 
-def run_heavy(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None) -> list[Finding]:
-    """The heavy checks (HEAVY_RULES) plus providers; no providers by default."""
-    return _run(HEAVY_RULES, snapshot, providers or ())
+def run_heavy(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None,
+              time_limit_s: float | None = HEAVY_TIME_LIMIT_S) -> list[Finding]:
+    """The heavy checks (HEAVY_RULES) plus providers; no providers by default. Checks still running at
+    time_limit_s stop (see tick) and one audit.time_limit note names them; None means no limit."""
+    _clock.end = None if time_limit_s is None else time.monotonic() + time_limit_s
+    try:
+        return _run(HEAVY_RULES, snapshot, providers or (), _clock.end)
+    finally:
+        _clock.end = None
 
 
 def saving_total(findings: Iterable[Finding]) -> Decimal:

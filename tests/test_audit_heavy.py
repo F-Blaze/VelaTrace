@@ -31,3 +31,25 @@ def test_run_heavy_runs_providers_and_survives_a_failing_one():
         raise RuntimeError("boom")
     found = run_heavy(skewed(), providers=[fit, broken])
     assert {item.rule for item in found} == {"hs.pair.skew", "fit.pad", "audit.check_failed"}
+
+
+def test_run_heavy_stops_a_check_at_the_time_limit_and_names_it():
+    from velatrace import audit_rules
+    ran = []
+    def slow(snapshot):
+        while True:   # a check that would never finish: tick() ends it at the limit
+            audit_rules.tick()
+    def later(snapshot):
+        ran.append("later")
+        return []
+    found = run_heavy(skewed(), providers=[slow, later], time_limit_s=0.05)
+    note = [item for item in found if item.rule == "audit.time_limit"]
+    assert len(note) == 1 and "slow" in note[0].evidence and "later" in note[0].evidence
+    assert "Nothing on the board was changed" in note[0].evidence
+    assert "hs.pair.skew" in {item.rule for item in found}   # checks that finished keep their findings
+    assert ran == []                                          # nothing starts after the deadline
+    audit_rules.tick()                                        # the limit ends with the run
+
+
+def test_run_heavy_without_a_limit_never_stops():
+    assert "audit.time_limit" not in {item.rule for item in run_heavy(skewed(), time_limit_s=None)}

@@ -12,6 +12,7 @@ import re
 
 from .findings import Finding, Severity
 from .models import DesignSnapshot
+from .audit_rules import tick
 
 # --- pcb.exposed_pad_open ----------------------------------------------------------------------
 
@@ -79,6 +80,7 @@ def check_exposed_pad_open(snapshot: DesignSnapshot) -> list[Finding]:
     values = {c.reference: c.value for c in snapshot.components}
     findings = []
     for ref, big, inside, pads in _exposed_pads(copper):
+        tick()
         if _EP_MAY_FLOAT.search(values.get(ref, "")):
             continue
         name = f"pad {big.number}" if big.number else "the unnumbered centre pad"
@@ -132,6 +134,7 @@ def check_thermal_vias_missing(snapshot: DesignSnapshot) -> list[Finding]:
     values = {c.reference: c.value for c in snapshot.components}
     findings = []
     for ref, big, inside, _ in _exposed_pads(copper):
+        tick()
         value = values.get(ref, "")
         if _open(big.net) or not _HOT_PART.search(value) or any(p.kind == "thru_hole" for p in inside):
             continue
@@ -268,6 +271,7 @@ def check_mains_spacing(snapshot: DesignSnapshot) -> list[Finding]:
         return min(x1, x2) - r, min(y1, y2) - r, max(x1, x2) + r, max(y1, y2) + r
     worst: dict[tuple[str, str], tuple] = {}
     for a in hot:
+        tick()
         ax0, ay0, ax1, ay1 = box(a)
         for b in cold:
             if b[0] in neutral and a[0] not in line:
@@ -584,9 +588,11 @@ def check_fast_net_on_plane(snapshot: DesignSnapshot) -> list[Finding]:
     for seg in copper.segments:
         if seg.layer in inner and fast.interfaces.get(seg.net) in _PLANE_SENSITIVE and seg.net not in poured[seg.layer]:
             on_plane[seg.layer][seg.net] += seg.length_mm
+    from .audit_rules import _full_speed_usb   # 12 Mbit/s USB does not notice the plane it crosses
+    slow = {net for nets in on_plane.values() for net in nets if _full_speed_usb(snapshot, net, net)}
     findings = []
     for layer, nets in sorted(on_plane.items()):
-        nets = {net: length for net, length in nets.items() if length >= 5.0}   # a via stub is not a route
+        nets = {net: length for net, length in nets.items() if length >= 5.0 and net not in slow}   # a via stub is not a route
         if not nets:
             continue
         shown = ", ".join(f"{net} {length:.0f} mm" for net, length in sorted(nets.items()))

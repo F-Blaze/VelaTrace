@@ -58,7 +58,7 @@ ROW_SPACING_MM = 0.65
 ROW_SPACING_SHARE = 0.2
 _LARGE_PAD = 4.0    # x the median pad area: a tab, exposed pad or mounting pad
 _SAME_PAD_MM = 2.5  # same number closer than this: one pad; separate legs are 2.54 mm apart or more
-_MECHANICAL = {"", "0", "MP", "SH"}   # KiCad numbers of mounting pads
+_MECHANICAL = {"", "0", "MP", "SH", "SHIELD", "SHLD", "CAGE", "MH", "MNT", "MOUNT"}   # mounting, shield and cage pads
 _PASSIVE_KINDS = {"resistor", "capacitor", "inductor", "ferrite", "resistor_array", "testpoint"}
 # ponytail: brute-force nearest pad is O(8 * n^2); above this (huge BGAs) alignment is skipped
 # and only count, mount type and layout are checked. Upgrade: grid lookup instead of a full scan.
@@ -126,7 +126,7 @@ def _group(pads: Sequence[tuple]) -> list[Group]:
         spots.setdefault(spot, i)
         same = numbers.setdefault(number.strip().upper(), [])
         for j in same:
-            if number.strip().upper() not in _MECHANICAL and math.dist((x, y), pads[j][1:3]) < _SAME_PAD_MM:
+            if number.strip().upper() not in _MECHANICAL and _one_pad(pads[i], pads[j]):
                 parent[root(i)] = root(j)
         same.append(i)
     runs: dict[int, list[tuple]] = {}
@@ -138,6 +138,16 @@ def _group(pads: Sequence[tuple]) -> list[Group]:
              sum(p[4] for p in run if len(p) > 4 and not isinstance(p[4], tuple)),
              tuple((p[1], p[2], *p[4]) for p in run if len(p) > 4 and isinstance(p[4], tuple)))
             for run in runs.values()]
+
+
+def _one_pad(a: tuple, b: tuple) -> bool:
+    """Two same-number pad records that are one physical pad: their copper touches when both sizes are known
+    (a pad built from several shapes); otherwise closer than _SAME_PAD_MM. A switch's two "1" terminals
+    2.45 mm apart are two pads."""
+    if len(a) > 4 and len(b) > 4 and isinstance(a[4], tuple) and isinstance(b[4], tuple):
+        return (abs(a[1] - b[1]) <= (a[4][0] + b[4][0]) / 2 + 0.05
+                and abs(a[2] - b[2]) <= (a[4][1] + b[4][1]) / 2 + 0.05)
+    return math.dist(a[1:3], b[1:3]) < _SAME_PAD_MM
 
 
 def _mostly_tht(pads: Sequence[Group]) -> bool | None:

@@ -13,7 +13,7 @@ Public interface (rules should use only these):
 
 Everything here is an estimate from names and geometry, not signal-integrity sign-off.
 """
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 import json
 import math
@@ -118,6 +118,8 @@ class BoardCopper:
     # Board outline and cutouts (Edge.Cuts, footprint slots included) as straight pieces.
     edges: tuple[tuple[tuple[float, float], tuple[float, float]], ...] = ()
     values: tuple[tuple[str, str], ...] = ()   # (reference, value) of each footprint as the board has it
+    # (reference, pad number) -> the schematic pin name KiCad saved on the pad (pinfunction): IPC pads lack it.
+    pin_names: Mapping[tuple[str, str], str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------- reading
@@ -219,7 +221,7 @@ def parse_copper(text: str, net_classes: Mapping[str, NetClassInfo] | None = Non
     edges = [p for kind in _GRAPHICS for node in children(root, "gr_" + kind)
              if (_first(node, "layer") or ["", ""])[1] == "Edge.Cuts"
              for p in _outline(node, lambda x, y: (x, y))]
-    pads, cuts, values = [], [], []
+    pads, cuts, values, pin_names = [], [], [], {}
 
     def cut(points):
         cuts.extend((a, b) for a, b in zip(points, points[1:]) if a != b)
@@ -248,6 +250,9 @@ def parse_copper(text: str, net_classes: Mapping[str, NetClassInfo] | None = Non
                 if (_first(node, "layer") or ["", ""])[1] == "Edge.Cuts":
                     cut(_outline(node, place))
         for node in children(fp, "pad"):
+            function = _first(node, "pinfunction")
+            if ref and function is not None and len(function) > 1 and len(node) > 1:
+                pin_names[(ref, str(node[1]))] = str(function[1])
             try:
                 names = [str(n) for n in (_first(node, "layers") or [])[1:]]
                 on = layers if "*.Cu" in names else tuple(
@@ -262,13 +267,13 @@ def parse_copper(text: str, net_classes: Mapping[str, NetClassInfo] | None = Non
                 continue
     planes = _planes(layers, kinds, zones, edges)
     try:
-        built = layer_models(layers, thickness_mm, text, {layers.index(name) for name in planes})
+        built = layer_models(layers, thickness_mm, root, {layers.index(name) for name in planes})
         models = {model.name: model for model in built}
     except (ValidationError, ValueError, ZeroDivisionError, IndexError):   # 1-layer or odd stackup
         models = {}
     return BoardCopper(layers, thickness_mm, tuple(segments), tuple(vias), tuple(zones), planes, models,
                        dict(net_classes or {}), frozenset(unfilled), tuple(pads), tuple(cuts),
-                       tuple(values))
+                       tuple(values), pin_names)
 
 
 def _project_classes(project: Path, nets: Iterable[str]) -> dict[str, NetClassInfo]:
@@ -346,6 +351,13 @@ _SLOW = re.compile(r"(?:^|_)(?:SPI\d?|I2C\d?|I2S\d?|UART\d?|SWD|JTAG|SCL|SDA)(?:
 # Sideband control around a clock (PCIe CLKREQ#, CLK_nREQ, CLK_EN, CLK_OE): slow open-drain or logic-level
 # handshakes, never the clock itself. Not "CLK_N", which is the negative half of a clock pair.
 _SIDEBAND = re.compile(r"(?:^|[_\W])N?(?:REQ|EN|ENA|ENABLE|OE|STOP|STBY|SEL)\d?(?:#|_?N)?$")
+# Control and status lines named after an interface (ETH_INT_N, ETH_RX_TERM, PHY_RST, SD_CD, USB_LED):
+# interrupts, resets, LEDs, card detect, termination and management lines are slow or not signals at all.
+_CONTROL = re.compile(r"(?:^|_)N?(?:INT|IRQ|RST|RESET|LED\d?|LINK|ACT|MDIO|MDC|PWDN|PWR|TERM|CD|WP|DET|DETECT|ID|"
+                      r"UNUSED|NC|SPARE)N?\d?(?:_|$)")
+_UART = re.compile(r"(?:^|_)(?:[RT]XD?\d?|RTS|CTS|DTR|DSR)$|RX_?TX|TX_?RX")
+# PIC and similar MCUs name port F pins RF0..RF15: GPIOs, not RF.
+_PORT_PIN = re.compile(r"R[A-K]\d{1,2}")
 
 
 def interface_guess(net: str, net_class: str = "") -> str | None:
@@ -353,10 +365,14 @@ def interface_guess(net: str, net_class: str = "") -> str | None:
 
     A name guess: it never looks at parts or data rates, and returns None when unsure."""
     label = net_label(net)
+    if label and (_CONTROL.search(label) or _PORT_PIN.fullmatch(label)):
+        return None
     for interface, pattern in _INTERFACES:
         if label and pattern.fullmatch(label) and not (
                 interface == "clock" and (_SLOW.search(label) or _SIDEBAND.search(label))):
             return interface
+    if label and (_SLOW.search(label) or _UART.search(label)):
+        return None   # the name says a slow bus, whatever class the designer filed it under (a "USB" class for a bridge chip)
     upper = net_class.upper()
     for interface, word in _CLASS_HINTS:
         if re.search(rf"(?:^|[^A-Z]){word}(?:[^A-Z]|$)", upper):

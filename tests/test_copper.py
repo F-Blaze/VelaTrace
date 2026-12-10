@@ -168,3 +168,44 @@ def test_board_file_net_names_are_unescaped_like_the_netlist():
     node = parse('(segment (net "/NFC {slash} PN7160/RF_P"))')
     assert _net_name(node, {}) == "/NFC / PN7160/RF_P"
     assert _net_name(parse('(segment (net "+3V3"))'), {}) == "+3V3"
+
+
+class ReadOnlyTests(unittest.TestCase):
+    def test_heavy_read_only_calls_read_methods_on_the_board(self):
+        """The heavy checks' IPC read never edits: every board attribute it touches is a getter or a name."""
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+        inner = fake_board(BOARD.read_text(encoding="utf-8"))
+        inner.get_footprints = lambda: []
+        inner.get_enabled_layers = lambda: [BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu]
+        inner.name = ""
+        touched = []
+
+        class Recorder:
+            def __getattr__(self, name):
+                touched.append(name)
+                return getattr(inner, name)
+        board = Recorder()
+        client = SimpleNamespace(get_version=lambda: SimpleNamespace(major=10, minor=0, patch=6), get_board=lambda: board)
+        KiCadReader(client).read_board(copper=True)
+        self.assertIn("get_as_string", touched)
+        self.assertEqual([name for name in touched if not name.startswith("get_") and name not in {"name", "document"}], [])
+
+
+class PinNameTests(unittest.TestCase):
+    def test_ipc_heavy_read_takes_pin_names_from_the_board_text(self):
+        from kipy.proto.board.board_types_pb2 import BoardLayer
+        text = ('(kicad_pcb (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (net 1 "/GPIO20")'
+                ' (footprint "Lib:USB" (layer "F.Cu") (at 0 0) (property "Reference" "J1")'
+                ' (pad "A6" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "/GPIO20") (pinfunction "D+"))))')
+        board = fake_board(text)
+        pad = SimpleNamespace(number="A6", net=SimpleNamespace(name="/GPIO20"), position=SimpleNamespace(x=0, y=0))
+        fp = SimpleNamespace(texts_and_fields=[], definition=SimpleNamespace(id=SimpleNamespace(library="Lib", name="USB"), pads=[pad]),
+                             reference_field=SimpleNamespace(text=SimpleNamespace(value="J1")),
+                             value_field=SimpleNamespace(text=SimpleNamespace(value="USB")), position=SimpleNamespace(x=0, y=0),
+                             id=SimpleNamespace(value="u"), attributes=SimpleNamespace(do_not_populate=False), layer=BoardLayer.BL_F_Cu)
+        board.get_footprints = lambda: [fp]
+        board.get_enabled_layers = lambda: [BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu]
+        board.name = ""
+        client = SimpleNamespace(get_version=lambda: SimpleNamespace(major=10, minor=0, patch=6), get_board=lambda: board)
+        self.assertEqual(KiCadReader(client).read_board(copper=True).components[0].pins[0].name, "D+")
+        self.assertEqual(KiCadReader(client).read_board().components[0].pins[0].name, "")

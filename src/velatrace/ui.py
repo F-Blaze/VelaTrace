@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from .audit import AuditSession, AuditStage, require_connectivity
-from .audit_rules import BETA_RULES, experimental_note, run_heavy, run_rules, summarize
+from .audit_rules import BETA_RULES, HEAVY_NOTE, experimental_note, run_heavy, run_rules, summarize
 from .bom import bom_findings
 from .candidate import SafeCandidateValidator, canonical, project_context, trusted_via_catalog
 from .constraints import Constraint, ConstraintStore, Scope, propose_constraint
@@ -35,7 +35,7 @@ from .dsn import ExportTicket, accept_export, export_live
 from .errors import ExportUnavailable, RoutingCancelled, ValidationError
 from .findings import Finding, Severity
 from .flags import Bucket, Function, Verdict
-from .ipc import KiCadReader
+from .ipc import COPPER_TIMEOUT_MS, COPPER_UNREAD, KiCadReader
 from .jlc_catalog import best_parts_db
 from .kicad_cli import KiCadCli, sweep_stale_settings
 from .rules_copper import schematic_sync
@@ -1431,15 +1431,28 @@ class MainWindow(QMainWindow):
 
     def run_heavy_checks(self):
         """Re-read the open board with its routed copper and run the slower checks."""
+        if self.audit_snapshot is None or self.worker is not None:   # the button is gated; a shortcut is not
+            return
         prepared = self.prepare_part_lookup()
         if prepared is None:
             return
         lookup, network = prepared
         def operation(_):
-            snapshot = KiCadReader.connect().read_board(copper=True)
+            snapshot = KiCadReader.connect(timeout_ms=COPPER_TIMEOUT_MS).read_board(copper=True)
             if snapshot.path != self.audit_snapshot.path:
                 raise ValidationError("The open board changed. Run Check design again.")
             providers = []
+            unread = next((w[len(COPPER_UNREAD):].strip() for w in snapshot.warnings if w.startswith(COPPER_UNREAD)), None)
+            if unread is not None:
+                def copper_unread(_):
+                    return [Finding(
+                        "audit.copper_unread", Severity.INFO,
+                        "High-speed and copper checks did not run: KiCad did not send the board's copper",
+                        evidence=f"Reading the routed board over KiCad's IPC API failed ({unread}). The hs.* and pcb.* "
+                                 "checks need it; the footprint checks below still ran. Nothing on the board was changed.",
+                        fix="Save the board, keep KiCad responsive (no dialog open) and run heavy checks again. "
+                            "Boards over 32 MB are not supported.")]
+                providers.append(copper_unread)
             schematic = snapshot.path.with_suffix(".kicad_sch") if snapshot.path else None
             if schematic is not None and schematic.is_file():
                 try:   # pcb.schematic_mismatch compares the board with the saved schematic; skipped if it will not export
@@ -1597,6 +1610,8 @@ class MainWindow(QMainWindow):
             self.card_layout.addWidget(label(title, muted=True))
             if title == "Light checks" and self.hidden_experimental:
                 self.card_layout.addWidget(label(experimental_note(self.hidden_experimental), muted=True))
+            if title == "Heavy checks" and findings:
+                self.card_layout.addWidget(label(HEAVY_NOTE, muted=True))
             if not findings:
                 self.card_layout.addWidget(label("No issues found.", muted=True))
             for severity, heading in SEVERITY_GROUPS:
