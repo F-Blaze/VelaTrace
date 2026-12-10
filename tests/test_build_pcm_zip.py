@@ -37,3 +37,5 @@ def test_pcm_zip_layout_is_valid_and_reproducible(tmp_path):
     repo_version = json.loads((tmp_path / "a" / "metadata-repo.json").read_text())["versions"][0]
     assert repo_version["download_sha256"] == first["sha256"]
     assert repo_version["download_url"].endswith("/v0.0.0-test/VelaTrace-v0.0.0-test-pcm.zip")
+    assert first["sha256sums"].read_text() == (f"{first['sha256']}  VelaTrace-v0.0.0-test-pcm.zip\n"
+                                               f"{first['demo_sha256']}  velatrace-demo-v0.0.0-test.zip\n")

@@ -16,7 +16,8 @@ RELEASES = [
      "html_url": "https://github.com/F-Blaze/VelaTrace/releases/tag/v0.1.0-beta.1",
      "published_at": "2026-12-01T00:00:00Z",
      "assets": [{"name": "velatrace-demo.zip", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/velatrace-demo.zip"},
-                {"name": "VelaTrace-v0.1.0-beta.1-pcm.zip", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/VelaTrace-v0.1.0-beta.1-pcm.zip"}]},
+                {"name": "VelaTrace-v0.1.0-beta.1-pcm.zip", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/VelaTrace-v0.1.0-beta.1-pcm.zip"},
+                {"name": "SHA256SUMS", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/SHA256SUMS"}]},
     {"tag_name": "nightly", "draft": False},
 ]
 
@@ -61,6 +62,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(result["latest"], "v0.1.0-beta.1")
         self.assertTrue(result["is_newer"])
         self.assertTrue(result["download_url"].endswith("-pcm.zip"))
+        self.assertTrue(result["checksums_url"].endswith("/v0.1.0-beta.1/SHA256SUMS"))
         self.assertEqual(result["notes_markdown"], "## New\n- thing")
         self.assertIsNone(result["error"])
 
@@ -68,7 +70,7 @@ class CheckTests(unittest.TestCase):
         for error in (OSError("Network is unreachable"), TimeoutError(), ValueError("bad")):
             result = self.check(True, Web(error=error))
             self.assertEqual(set(result), {"current", "latest", "is_newer", "release_url", "download_url",
-                                           "notes_markdown", "published_at", "error"})
+                                           "checksums_url", "notes_markdown", "published_at", "error"})
             self.assertFalse(result["is_newer"])
             self.assertIsNone(result["latest"])
             self.assertIn("Couldn't check for updates", result["error"])

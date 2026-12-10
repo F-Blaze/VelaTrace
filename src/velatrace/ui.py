@@ -22,7 +22,7 @@ from PySide6.QtGui import (QCursor, QColor, QDesktopServices, QPainter, QPen, QF
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QToolTip,
+    QMainWindow, QMessageBox, QProgressDialog, QPushButton, QScrollArea, QSpinBox, QStackedWidget, QToolTip,
     QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
 )
 
@@ -61,7 +61,7 @@ from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, Shimmer
                          paint_dot_grid, reveal, set_motion)
 from .ui_micro import GlideSelect, LatticeLoader
 from .ui_updates import BellButton, Toast, UpdatesMenu
-from . import updates
+from . import self_update, updates
 from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
 
 BUCKET_COLORS = {"critical": "#F87171", "important": "#FBBF24",
@@ -595,6 +595,8 @@ EXPLAIN = "Explain with AI"
 class MainWindow(QMainWindow):
     call_on_ui = Signal(object)  # a worker's question to the user; see on_ui_thread
     update_done = Signal(object, bool)  # (check_for_updates result, manual)
+    update_step = Signal(str)  # one-click update: the step it is on
+    update_finished = Signal(object)  # one-click update: the installed version, or the exception
 
     def __init__(self, *, demo=False, config_dir=None):
         super().__init__()
@@ -656,6 +658,7 @@ class MainWindow(QMainWindow):
         self.apply_theme("KiCad")
         self.update_info, self.update_checking, self.update_checked_at = None, False, 0.0
         self.update_done.connect(self.update_checked)
+        self.update_finished.connect(self.update_installed)
         if demo:
             self.load_demo()
         else:
@@ -1131,7 +1134,7 @@ class MainWindow(QMainWindow):
                            self.update_checked_at)
         menu.check.connect(lambda: self.check_updates(manual=True))
         menu.notes.connect(self.show_release_notes)
-        menu.how.connect(self.how_to_update)
+        menu.install.connect(self.start_update)
         menu.release.connect(self.open_release_page)
         menu.skip.connect(self.skip_update)
         menu.auto.connect(self.set_auto_check)
@@ -1184,8 +1187,8 @@ class MainWindow(QMainWindow):
             self.open_updates()  # the result shows where the check was asked for
         elif newer and latest != self.settings.skipped_version:
             Toast(self.centralWidget(), f"VelaTrace {latest} is available",
-                  f"You have {__version__}. Update it from KiCad's Plugin and Content Manager, or download the zip.",
-                  [("How to update", self.how_to_update), ("Skip this version", self.skip_update)],
+                  f"You have {__version__}. Update installs it after you confirm; KiCad then needs a restart.",
+                  [("Update", self.start_update), ("Skip this version", self.skip_update)],
                   duration=12000).pop()
 
     def show_release_notes(self):
@@ -1203,10 +1206,60 @@ class MainWindow(QMainWindow):
         box.addWidget(close)
         dialog.exec()
 
-    def how_to_update(self):
+    def start_update(self):
+        """One click, then a confirmation: download, verify and install (self_update.py). When this copy
+        can't be updated that way (no checksum file, git checkout, not installed by KiCad's PCM) the
+        manual steps are shown instead."""
+        info = self.update_info or {}
+        reason = self_update.eligible(info)
+        if reason:
+            return self.how_to_update(reason)
+        if self.worker is not None:
+            return self.show_error("Wait for the current task to finish, then update.")
+        latest = info.get("latest") or "the newest version"
+        if QMessageBox.question(self, "Update VelaTrace", f"Update to {latest} now? KiCad needs a restart.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel
+                                ) != QMessageBox.StandardButton.Yes:
+            return
+        progress = QProgressDialog("Downloading…", None, 0, 0, self)  # busy bar; bounded, so no Cancel
+        progress.setWindowTitle("Updating VelaTrace")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        self.update_step.connect(progress.setLabelText)
+        self.update_progress = progress
+        progress.show()
+
+        def run():
+            try:
+                result = self_update.install(info, self.config_dir, progress=self.update_step.emit)
+            except Exception as exc:  # reported in the window; the installed copy is unchanged
+                result = exc
+            self.update_finished.emit(result)
+        threading.Thread(target=run, daemon=True, name="velatrace-update").start()
+
+    @Slot(object)
+    def update_installed(self, result):
+        progress = getattr(self, "update_progress", None)
+        if progress is not None:
+            self.update_step.disconnect(progress.setLabelText)
+            progress.close()
+            self.update_progress = None
+        if isinstance(result, self_update.Offline):  # the offer and the bell stay, for when we're back online
+            QMessageBox.information(self, "Update VelaTrace", "You're offline. Nothing was changed. "
+                                    "Click Update again when you're back online.")
+        elif isinstance(result, Exception):
+            self.how_to_update(f"Update failed: {result} Nothing was changed.")
+        else:
+            latest = (self.update_info or {}).get("latest") or result
+            QMessageBox.information(self, "VelaTrace updated", f"VelaTrace {latest} is installed. Restart KiCad "
+                                    "to finish. VelaTrace closes now.")
+            self.close()  # the new files are in place; this process still runs the old code
+
+    def how_to_update(self, reason=""):
         info = self.update_info or {}
         box = QMessageBox(QMessageBox.Icon.Information, "How to update VelaTrace",
-                          f"VelaTrace {info.get('latest') or 'the newest version'} is available. Update it from "
+                          (f"{reason}\n\n" if reason else "")
+                          + f"VelaTrace {info.get('latest') or 'the newest version'} is available. Update it from "
                           "KiCad's Plugin and Content Manager (Tools > Plugin and Content Manager > Updates), "
                           "then reopen VelaTrace. Or download the zip and use Install from File.", parent=self)
         download = box.addButton("Download zip", QMessageBox.ButtonRole.ActionRole)

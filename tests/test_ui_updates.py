@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 try:
     from PySide6.QtWidgets import QApplication
-    from velatrace import updates
+    from PySide6.QtWidgets import QMessageBox
+    from velatrace import self_update, updates
     from velatrace.ui import MainWindow
     from velatrace.ui_effects import set_motion
     from velatrace.ui_updates import Toast, UpdatesMenu
@@ -53,7 +54,7 @@ class UpdatesUiTests(unittest.TestCase):
         self.assertIsNone(updates.check_for_updates(folder, manual=False, fetch=offline))  # not opted in
         info = updates.check_for_updates(folder, manual=True, fetch=offline)
         self.assertEqual(set(info), {"current", "latest", "is_newer", "release_url", "download_url",
-                                     "notes_markdown", "published_at", "error"})
+                                     "checksums_url", "notes_markdown", "published_at", "error"})
         self.assertFalse(info["is_newer"])
         updates.set_auto_check(folder, True)
         self.assertIs(updates.auto_check_setting(folder), True)
@@ -92,6 +93,32 @@ class UpdatesUiTests(unittest.TestCase):
         window.update_checked(NEWER, False)
         self.assertFalse(window.bell.badge)
         self.assertEqual(self.toasts(), [])
+
+    def test_update_without_one_click_shows_the_manual_steps(self):
+        self.window.update_info = NEWER  # no checksums_url
+        with patch.object(self.window, "how_to_update") as manual, patch("velatrace.ui.QMessageBox.question") as ask:
+            self.window.start_update()
+        ask.assert_not_called()
+        self.assertIn("checksum", manual.call_args.args[0])
+
+    def test_offline_update_changes_nothing_and_keeps_the_offer(self):
+        window = self.window
+        window.update_checked(NEWER, False)
+        self.assertTrue(window.bell.badge)
+        with (patch("velatrace.ui.self_update.eligible", return_value=None),
+              patch("velatrace.ui.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes),
+              patch("velatrace.ui.QMessageBox.information") as told,
+              patch("velatrace.ui.self_update.install", side_effect=self_update.Offline("no route")) as install):
+            window.start_update()
+            deadline = time.monotonic() + 3
+            while not told.called and time.monotonic() < deadline:
+                self.app.processEvents()
+        install.assert_called_once()
+        self.assertIn("You're offline. Nothing was changed.", told.call_args.args[2])
+        self.assertIs(window.update_info, NEWER)
+        self.assertTrue(window.bell.badge)
+        self.assertEqual(window.settings.skipped_version, "")
+        self.assertTrue(window.isVisible())
 
     def test_a_failing_check_is_quiet_when_automatic_and_shown_when_asked(self):
         window = self.window
