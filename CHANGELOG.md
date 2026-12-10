@@ -11,14 +11,14 @@ Some parts are still marked inside VelaTrace and in the docs:
   `connector.usbc_cc_missing` show as Info notes tagged "beta". **Setup → Hide beta checks**
   leaves them out.
 - **Experimental:** the opt-in **Run heavy checks** (`hs.*` high-speed and `fit.*` footprint-fit
-  rules), and the Freerouting and KRT router choices. Vela-routing stays the default router.
+  rules), and the Freerouting router choice. Vela-routing stays the default router.
 
 ### New
 - 23 new checks for common PCB mistakes, 4 of them on the PCB layout (#74).
 - `decoupling.missing` is no longer beta (#110).
 - A part-facts table with datasheet sources for internal pull-ups and pins that may stay open (#110).
 - Heavy checks run within a time limit, handle large boards and only read the board (#108, #109).
-- Choose the router on the Route tab (#113).
+- Choose the router on the Route tab: Vela-routing (default), Freerouting (experimental); KRT is listed but runs on benchmark boards only (#113).
 - Opt-in update check with a bell menu and toast (#77, #78). A failed check retries the next time
   VelaTrace opens with a connection (#111).
 - One-click **Update**: downloads the release zip, checks its SHA-256 and installs it the way the

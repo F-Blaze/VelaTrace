@@ -19,8 +19,8 @@ Version 0.2.0 everywhere: `pyproject.toml`, `velatrace.__version__`, PCM entry `
 >
 > **Labelled parts:** four checks are marked *beta* (`i2c.pullup.missing`, `net.single_pin`,
 > `pin.input_floating`, `connector.usbc_cc_missing`). They show as Info notes tagged "beta";
-> **Setup → Hide beta checks** leaves them out. **Run heavy checks** and the Freerouting/KRT router
-> choices are *experimental* and opt-in.
+> **Setup → Hide beta checks** leaves them out. **Run heavy checks** and the Freerouting router
+> choice are *experimental* and opt-in.
 >
 > **Platform:** KiCad 10, tested on Windows only. Linux and macOS are untested.
 >
