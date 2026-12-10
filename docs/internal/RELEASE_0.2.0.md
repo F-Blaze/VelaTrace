@@ -36,9 +36,16 @@ Version 0.2.0 everywhere: `pyproject.toml`, `velatrace.__version__`, PCM entry `
 
 ## Fresh-install test (2026-12-09, Windows 11, KiCad 10.0.4)
 
-Built from this branch at the version-bump commit: `python scripts/build_pcm_zip.py --tag v0.2.0
---pcm-version 0.2.0`. Zip sha256 `e6e3515d34a9d014aef9d753391cc1ea9f682e36a67eb66e811424e67178dfed`,
-418,604 bytes. **This zip is a test build from `main` + version bump; rebuild after the PRs merge.**
+Built from the combined branch (main + #74, #110, #108, #109, #111, #112, #113, #115 + release
+commits, at 9e37a0e): `python scripts/build_pcm_zip.py --tag v0.2.0 --pcm-version 0.2.0`.
+
+| Asset | sha256 | size |
+|---|---|---|
+| `VelaTrace-v0.2.0-pcm.zip` | `59121e21a73ab6c07c717ee56d592dc53eaa4b54bdf1e722f9666be9ee44f7ff` | 532,884 (install 1,650,245) |
+| `velatrace-demo-v0.2.0.zip` | `8f931ea07bcec44d4b5c4b197c621177ed9ffcab83e6ca937927fe6ec4a9eea1` | 38,253 |
+
+`SHA256SUMS` is written by the build. Rebuild from the merged `main` before release; the zip hash
+changes if any shipped file changes.
 
 KiCad started with `KICAD_CONFIG_HOME`, `KICAD_DOCUMENTS_HOME` and `KICAD_CACHE_HOME` pointing at
 empty scratch folders (first-run wizard shown; Plugin Manager listed 0 installed packages). The
@@ -47,15 +54,17 @@ real config and the git clone in `Documents\KiCad\10.0\plugins\VelaTrace` were n
 | Step | Result |
 |---|---|
 | Plugin Manager → Install from File | Installed to `3rdparty/plugins/com_github_f-blaze_velatrace`; "Enable KiCad API?" prompt shown, Yes |
-| Open demo board (copy from `velatrace-demo-v0.2.0.zip`) in PCB Editor | Python environment built: kicad-python 0.8.0, PySide6-Essentials 6.10.2, numpy 2.3.5 (1-2 minutes) |
+| Open demo board (copy from `velatrace-demo-v0.2.0.zip`) in PCB Editor | Python environment built: kicad-python 0.8.0, PySide6-Essentials 6.10.2, numpy 2.3.5 (about 1 minute) |
 | VelaTrace button | Present in the PCB Editor toolbar; window opens |
-| First start | "Check for updates automatically?" asked once (answered No) |
-| Check design | 23 parts checked: 1 error (D1 across +3V3/GND, no series resistor), 4 savings (pull-up values, 100nF written 2 ways, 2 SDA and 2 SCL pull-ups), 7 Info (6 JLCPCB Basic-part suggestions, D2 has no value) |
+| Check design | 23 parts checked: 1 error (LED D1 across +3V3/GND, no series resistor), 4 savings (pull-up values, 100nF written 2 ways, 2 SDA and 2 SCL pull-ups), 7 Info (6 JLCPCB Basic-part suggestions, D2 has no value) |
+| Route tab | Router menu shows "Vela-routing · stable (default)" |
 | Board file | Unchanged (same hash before and after) |
 | Installed version | `velatrace.__version__ == "0.2.0"` |
 
-Not covered: the merged release (the PR changes are not in this build), Route board, heavy checks,
-one-click Update, Linux and macOS.
+An earlier run on `main` + version bump only (zip `e6e3515d…`) gave the same Check design result.
+
+Not covered: Route board, heavy checks, one-click Update, Linux and macOS. The "Check for updates
+automatically?" prompt appeared in the first run but not in this one; not investigated.
 
 ## Before tagging
 
