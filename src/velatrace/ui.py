@@ -52,13 +52,14 @@ from .provider import CallBudget, Provider, ProviderConfig, Usage
 from .route_repair import repair_dangling
 from .routing import Mode, RoutingSession, RoutingStage
 from .vela_router import VelaRouter
+from .router_choice import DEFAULT as DEFAULT_ROUTER, ROUTERS, make_router, unavailable_note
 from .sexpr import parse
 from .tokens import LocalChatTokenizer
 from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
 from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
                          paint_dot_grid, reveal, set_motion)
-from .ui_micro import GlideSelect, LatticeLoader
+from .ui_micro import TAG, GlideSelect, LatticeLoader
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import updates
 from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
@@ -194,6 +195,9 @@ class Settings:
     hide_experimental: bool = False
     motion: bool = True
     skipped_version: str = ""  # "Skip this version" in the updates menu; the opt-in lives in updates.py
+    router: str = DEFAULT_ROUTER  # Route tab choice; see router_choice.ROUTERS
+    java: str = "java"  # Java 21, for Freerouting only
+    freerouting_jar: str = ""
 
     def digikey_login(self):
         return DigiKeyLogin(self.digikey_id, self.digikey_secret) if self.digikey_id and self.digikey_secret else None
@@ -220,6 +224,8 @@ class Settings:
         for name, value in saved.items():
             if name not in ("key", "digikey_secret") and name in self.__dataclass_fields__ and type(value) is type(getattr(self, name)):
                 setattr(self, name, value)
+        if self.router not in ROUTERS:
+            self.router = DEFAULT_ROUTER
 
 
 class SettingsDialog(QDialog):
@@ -280,6 +286,11 @@ class SettingsDialog(QDialog):
         tools = section("Tools", not ready,
                         f"Needed for routing only. Saved in {parent.config_dir}")
         text(tools, "cli", "kicad-cli", "Must match the running KiCad version exactly.", browse="All files (*)")
+        text(tools, "java", "Java 21", "Only for the experimental Freerouting router: Eclipse Temurin 21 bin/java.",
+             browse="All files (*)")
+        text(tools, "freerouting_jar", "Freerouting JAR", "Only for the experimental Freerouting router: the "
+             "unmodified freerouting-2.1.0.jar (hash-checked).", browse="Java archive (*.jar)")
+        self.kept = settings  # Values the dialog does not edit (router choice, skipped update).
 
         ai = section("AI (optional)", True, "Only for Explain with AI and pricing. "
                      "No backend or telemetry: only your endpoint receives requests.")
@@ -350,7 +361,8 @@ class SettingsDialog(QDialog):
         values = {name: field.text().strip() for name, field in self.fields.items()}
         return Settings(**values, protocol=self.protocol.currentText(), search=self.search.isChecked(),
                         cap=self.cap.value(), output_cap=self.output_cap.value(),
-                        hide_experimental=self.experimental.isChecked(), motion=self.motion.isChecked())
+                        hide_experimental=self.experimental.isChecked(), motion=self.motion.isChecked(),
+                        router=self.kept.router, skipped_version=self.kept.skipped_version)
 
 
 class ComponentCard(SpotlightCard):
@@ -646,7 +658,9 @@ class MainWindow(QMainWindow):
         self.consent = ConsentStore(self.config_dir / "privacy-consent.json")
         self.cards = {}
         self._offered_pricing = None  # fingerprint of the pricing estimate shown beside the button
+        self.router_key = DEFAULT_ROUTER  # the router actually in use (after any fallback)
         self.build_ui()
+        self.refresh_router_select()
         self.apply_theme("KiCad")
         self.update_info, self.update_checking, self.update_checked_at = None, False, 0.0
         self.update_done.connect(self.update_checked)
@@ -806,10 +820,20 @@ class MainWindow(QMainWindow):
         route_layout.addLayout(constraints)
         self.step_strip = StepStrip()
         route_layout.addWidget(self.step_strip)
+        # Every router goes through the same preview -> KiCad DRC -> Approve gate.
+        picker = QHBoxLayout()
+        picker.addWidget(label("Router"))
+        self.router_select = tip(GlideSelect(), "Vela-routing is the default. Every router shows a preview and "
+                                 "runs KiCad DRC; nothing touches the board until you click Approve.")
+        self.router_select.activated.connect(lambda index: self.select_router(self.router_select.itemData(index)))
+        picker.addWidget(self.router_select)
+        picker.addStretch()
+        route_layout.addLayout(picker)
+        self.router_note = label(muted=True)
+        self.router_note.setWordWrap(True)
+        route_layout.addWidget(self.router_note)
         # One click reads the open board, checks it, exports its DSN and routes it.
-        self.route_button = tip(QPushButton("Route board"),
-                                "Reads the open board, checks it, exports the DSN and routes it with "
-                                "Vela-routing, VelaTrace's own router (Ctrl+Enter). The preview is dashed on User.9.")
+        self.route_button = tip(QPushButton("Route board"), "")
         self.route_button.setObjectName("primary")
         self.route_button.clicked.connect(self.route)
         route_layout.addWidget(self.route_button)
@@ -953,7 +977,7 @@ class MainWindow(QMainWindow):
         locked = not (self.ready or self.demo)
         self.setup_hint.setVisible(locked)
         self.setup_hint.setText("Routing locked: " + (self._setup_error or "the router is not verified.") + " Click Setup.")
-        for button in (*self.mode_buttons.values(), self.setup_button):
+        for button in (*self.mode_buttons.values(), self.setup_button, self.router_select):
             gate(button, "Not available in the demo." if self.demo else "Busy." if busy else "")
         stage = self.audit.stage if self.audit else None
         ai_step = stage in {AuditStage.REVIEW_FUNCTIONS, AuditStage.CONFIRMED_FUNCTIONS,
@@ -1244,29 +1268,80 @@ class MainWindow(QMainWindow):
                 settings.save(self.config_dir / "settings.json")
             except OSError:
                 pass  # Remembering settings is a convenience; verification still runs.
+        def reset_audit():
+            self.audit = self.pricing = None
+            self.description.setReadOnly(False)
+            self.render_cards()
+        self.check_router(settings, reset_audit)
+
+    def check_router(self, settings, after=None):
+        """Verify the chosen router. A non-default router that cannot start falls back to
+        Vela-routing with a visible note; the choice stays saved and is retried next time."""
         self._setup_error = ""
+        choice = settings.router if settings.router in ROUTERS else DEFAULT_ROUTER
         def operation(_):
             if self.safety:
                 self.safety.clear_preview()
+            fallback = ""
             try:
-                router = VelaRouter()
-                router.check_startup()
+                try:
+                    return make_router(choice, settings, self.config_dir / "router-work"), choice, fallback
+                except Exception as exc:
+                    if choice == DEFAULT_ROUTER:
+                        raise
+                    fallback = f"{ROUTERS[choice][0]} unavailable: {str(exc) or type(exc).__name__}"
+                return make_router(DEFAULT_ROUTER, settings, self.config_dir / "router-work"), DEFAULT_ROUTER, fallback
             except Exception as exc:
                 self._setup_error = str(exc) or type(exc).__name__
                 raise
-            return router
-        def success(router):
+        def success(value):
+            router, key, fallback = value
             if self.router is not None:
                 self.router.close()
-            self.settings, self.router, self.ready = settings, router, True
-            self.audit = self.pricing = self.routing = None
+            self.settings, self.router, self.router_key, self.ready = settings, router, key, True
+            self.routing, self.preview_shown = None, False  # The session holds the old router; its preview is cleared.
             self.reader = self.safety = self.validator = self.writer = None
             self.ticket = self.snapshot = None
-            self.description.setReadOnly(False)
-            self.render_cards()
-            self.status.setText("Router ready.")
+            if after:
+                after()
+            self.refresh_router_select(fallback)
+            self.status.setText(f"{fallback}. Using {ROUTERS[key][0]}." if fallback else f"{ROUTERS[key][0]} ready.")
         self.ready = False
         self.run_work("Checking router", operation, success)
+
+    def refresh_router_select(self, fallback=""):
+        """Selector rows: name · stable/experimental, or unavailable with how to enable it."""
+        select, current = self.router_select, self.settings.router
+        select.blockSignals(True)
+        select.clear()
+        for key, (name, stability) in ROUTERS.items():
+            note = unavailable_note(key, self.settings)
+            select.addItem(f"{name} · {stability}" + (" (default)" if key == DEFAULT_ROUTER else ""), key)
+            select.setItemData(select.count() - 1, "unavailable" if note else stability, TAG)
+            select.setItemData(select.count() - 1, note or "", Qt.ItemDataRole.ToolTipRole)
+        select.setCurrentIndex(max(select.findData(current), 0))
+        select.blockSignals(False)
+        in_use = ROUTERS[getattr(self, "router_key", DEFAULT_ROUTER)][0]
+        note = fallback or unavailable_note(current, self.settings)
+        self.router_note.setText(note + (f" Using {in_use}." if note else ""))
+        self.router_note.setVisible(bool(note))
+        self.route_button.setProperty("tip", f"Reads the open board, checks it, exports the DSN and routes it with "
+                                      f"{in_use} (Ctrl+Enter). The preview is dashed on User.9; KiCad DRC follows; "
+                                      "copper is written only when you click Approve.")
+        self.route_button.setToolTip(self.route_button.property("tip"))
+
+    def select_router(self, key):
+        """Route tab choice: remembered, verified; never touches the board."""
+        if key == self.settings.router or self.worker is not None:
+            self.refresh_router_select()
+            return
+        if note := unavailable_note(key, self.settings):
+            self.refresh_router_select()  # Snaps back; an unavailable router is never used.
+            self.status.setText(f"{ROUTERS[key][0]} unavailable: {note}")
+            return
+        self.settings = replace(self.settings, router=key)
+        self.save_settings()
+        self.check_router(self.settings)
 
     def authorize_provider(self):
         config = self.audit.provider.config if self.audit else self.settings.provider_config()
