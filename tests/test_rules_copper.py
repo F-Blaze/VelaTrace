@@ -259,3 +259,13 @@ def test_class_d_speaker_outputs_in_thin_long_track():
         return [f for f in schematic_sync(sch)(DesignSnapshot((), "pcb", copper=copper)) if f.rule == "pcb.track_width"]
     assert [f.refs for f in run(0.127)] == [("U6",)]
     assert run(0.5, "F.Cu") == []
+
+
+def test_speaker_pin_names_are_matched_literally():
+    from velatrace.rules_copper import _SPEAKER_PIN
+    for name in ("OUT+", "OUT-", "OUTP", "OUTN", "OUT_L", "OUTPL", "OUTNR", "OUT_A", "OUT_D", "OUT1",
+                 "LOUT+", "ROUT-", "OUTL", "OUTR", "VOUT+", "VO+", "VO-", "SPK+", "SPKN"):
+        assert _SPEAKER_PIN.fullmatch(name), name
+    # Characters an accidental "+-P" range let through.
+    for name in ("OUT?", "OUT@", "OUT:", "OUT,", "OUT.", "OUT/", "OUTE", "OUT_K", "OUT9", "VO/", "SPKA", "LOUT0"):
+        assert not _SPEAKER_PIN.fullmatch(name), name

@@ -336,7 +336,9 @@ _OHM_MM = 1.72e-5 / 0.035   # 1 oz (35 um) copper: ohms per mm of length per mm 
 
 
 _CLASS_D = re.compile(r"(?i)PAM8\d{3}|TPA3\d{3}|TPA2\d{3}|MAX9835\d|MAX9836\d|NS4168")
-_SPEAKER_PIN = re.compile(r"V?OUT[_-]?[+-PNLR]?[+-PN]?|[LR]OUT[+-PN]?|OUT[LR][+-PN]?|VO[+-]|SPK[+-PN]?")
+# Speaker output pin names: OUT+/OUT-, OUTP/OUTN, OUTPL (TPA3116), OUT_A..OUT_D (TPA3251), OUT1, LOUT+, OUTL, VO+, SPK+.
+# Hyphen last in each class so it is a literal, not a range.
+_SPEAKER_PIN = re.compile(r"V?OUT[_-]?[A-DLNPR1-4+-]?[LNPR+-]?|[LR]OUT[NP+-]?|OUT[LR][NP+-]?|VO[+-]|SPK[NP+-]?")
 
 
 def _track_ohms(segment, outer: set[str]) -> float:
