@@ -25,11 +25,14 @@ from dataclasses import replace
 from decimal import Decimal
 from math import dist
 import re
+import threading
+import time
 from importlib import import_module
 from typing import Callable, Iterable
 
-from .bom import lcsc_code, mpn_of, parse_value
+from .bom import _KIND_VALUE_SIZE, lcsc_code, mpn_of, parse_value
 from .findings import Finding, Severity
+from .part_facts import open_ok_names, pin_fact
 from .models import Component, DesignSnapshot, Pin
 from . import rules_polarity
 
@@ -52,19 +55,36 @@ _ORDER_FIELDS = {"lcsc", "lcsc part", "lcsc part #", "digikey", "digi-key_pn", "
 _I2C = {"SDA": re.compile(r"(?:I2C\d*)?SDA\d*"), "SCL": re.compile(r"(?:I2C\d*)?SCL\d*")}
 _GPIO_PIN = re.compile(r"(?:GPIO\d+|IO\d+|P[A-K]\d{1,2}|P\d{1,2}[._]\d{1,2}|D\d{1,2}|RA\d|RB\d|RC\d)",
                        re.IGNORECASE)
-_PROTECTION_VALUE = re.compile(r"TVS|ESD|USBLC|PRTR|TPD\d|SMAJ|SMBJ|PESD|SS\d{2}|1N58|B5819|POLYFUSE|PTC",
+_PROTECTION_VALUE = re.compile(r"TVS|ESD|USBLC|PRTR|TPD\d|SMAJ|SMBJ|PESD|(?<![A-Z])SS[1-9]\d(?!\d)|1N58|B5819|POLYFUSE|PTC",
                                re.IGNORECASE)
 # Input protection built into the IC: current-limited USB power switches, load switches, eFuses, ideal
 # diodes and power muxes with reverse blocking or a current limit. A rail entering one is protected.
 _PROTECTING_IC = re.compile(
-    r"CH217|TPS2115|TPS2113|TPS2116|TPS259|TPS2051|TPS2041|AP2141|AP2151|SY6280|RT9742|MIC2005|MIC2009|"
-    r"LM66100|LM66200|MAX40200|IDEAL.?DIODE|LOAD.?SWITCH|E-?FUSE", re.IGNORECASE)
+    r"CH217|TPS2115|TPS2113|TPS2116|TPS212[01]|TPS259|TPS2051|TPS2041|AP2141|AP2151|SY6280|RT9742|MIC2005|MIC2009|"
+    r"LM66100|LM66200|MAX40200|IDEAL.?DIODE|LOAD.?SWITCH|E-?FUSE|"
+    r"LM74[678]\d\d|LM5050|LM5051|LTC435[3-9]|LTC4376|MAX1614[01]", re.IGNORECASE)   # ideal-diode controllers
 _EMPTY_VALUES = {"", "~", "?"}
 # Generic KiCad symbol names (R_Small_US, D_Schottky, C_Polarized...) and template text left as a value.
 _GENERIC_VALUE = re.compile(
     r"val|value|rset|polyfuse|ferritebead|crystal(?:_\w+)?|relay(?:_\w+)?|"
-    r"(?:r|c|l|d|led|cp)(?:_(?:small|us|polarized|schottky|zener|variable|pot)\w*)*|"
-    r"tvs[a-z]?|esd|zener|schottky|diode|transistor|npn|pnp|nmos|pmos|mosfet", re.IGNORECASE)
+    r"(?:r|c|l|d|led|cp)(?:_(?:small|us|polarized|schottky|zener|variable|pot)[a-z_]*)*|"  # R_Poti_1K has a value
+    r"tvs[a-z]?|esd|zener|schottky|diode|transistor|npn|pnp|nmos|pmos|mosfet|"
+    r"q_(?:npn|pnp|nmos|pmos|nigbt|pigbt|njfet|pjfet)[a-z_]*",   # KiCad's generic transistor symbol names (Q_PNP_BCE)
+    re.IGNORECASE)
+def _is_placeholder(value: str, kind: str = "") -> bool:
+    """TBD-style values, or a template whose open digits set the part's rating: a TVS/zener/ESD voltage
+    (1.5KExxA, ESD5Zxx, SMBJxxA). Templates that leave only a grade or revision open (MCP23008-xSO,
+    CP2102N-Axx-xQFN20) are bought fine as drawn, so they are not reported."""
+    if value.upper() in {"TBD", "TBA", "TBC", "???"}:
+        return True
+    return ((kind in {"diode", "tvs"} or bool(_RATED_DIODE.search(value.upper())))
+            and bool(re.search(r"(?<=[A-Z0-9])xx", value)))
+
+
+# Diode families whose part number carries the voltage or configuration (1.5KE18A, ESD5Z5.0, BAT54S).
+_RATED_DIODE = re.compile(r"1\.5KE|P[46]KE|SM[ABC]J|SMF|BZ[XT]|MMSZ|ZMM|ESD|TVS|PESD|BAT\d")
+
+
 # A symbol name that is itself a part number (ASMB-MTB0-0A3A2, WS2812B, 1N4148W): a letters+digits run of
 # 5+ characters, not a KiCad generic like R_Pack04. Its value equal to the symbol name is the real value.
 _PART_NUMBER_SYMBOL = re.compile(r"(?<![a-z0-9-])(?!(?:pack|network)\d)(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9-]{5,}",
@@ -97,24 +117,28 @@ _NOT_SUPPLY_PIN = re.compile(r"(?:SW|LX|PH|DCC\w*|EN|PG|PGOOD|BOOT|BST)\d*")
 # nodes, enable/shutdown, boot, references, charge-pump and internal-regulator capacitor pins.
 _NOT_SUPPLY_TOKEN = re.compile(
     r"(?:SW|LX|PH|PHASE|DCC\w*|N?EN|PG|PGOOD|BOOT|BST|VCP|CP|CAP|VCAP|CFLY)\d*|SWITCH|N?ENABLE|SHDN|SHUTDOWN|"
-    r"RUN|UVLO|V?REF\w*|V?FB\d*")
+    r"RUN|UVLO|V?REF\w*|V?FB\d*|\w*SENSE\w*|\w*SNS\w*|BATP|BATN|HV|VSTART|"
+    # STM32WB/U5 SMPS switch node (VLXSMPS); half-bridge gate-drive outputs some symbols type power (TMC5160 HA1..LB2)
+    r"V?LX\w*|[HL][ABC]\d|G[HL][ABC]?\d?|"
+    # motor-driver current-mirror outputs (IPROPI) some symbols type power; AC mains inputs of an AC/DC module (AC/L)
+    r"IPROPI\d*|AC|"
+    # bus and standby inputs a symbol types power_in (AD7747 SDA, TMC2209 STDBY)
+    r"SDA\d*|SCL\d*|N?STD?BY")
 _LED_VDD_PIN = re.compile(r"V?DD|VCC|V\+")
 # Op-amp offset-null/trim and compensation pins: left open when unused, per datasheets.
 _TRIM_PIN = re.compile(r"VOS|NULL|BAL|TRIM|OFFSET|COMP")
 # Input-typed pins that may stay open: debug pins with internal pulls, and flag outputs
 # (data-ready/interrupt) that some symbols type as input.
 _OPEN_OK_PIN = {"SWCLK", "SWDIO", "SWO", "SWDCK", "TCK", "TMS", "TDI", "TDO", "DRDY", "RDY", "INT", "INT1",
-                "INT2", "IRQ", "ALERT"}
-# Input pins that may float on a part family (matched on value + MPN), with the datasheet reason.
-# Only the listed pins: any other open input of the same part is still reported.
-_OPEN_OK_BY_PART = (
-    # I2C EEPROM/FRAM (24Cxx, AT24, CAT24, FM24, M24): A0-A2 (E0-E2 on ST), WP/WC have internal pull-downs.
-    (re.compile(r"(?<![A-Z0-9])24[A-Z]{1,3}\d{1,4}|AT24|CAT24|FM24|M24[A-Z]?\d"), {"A0", "A1", "A2", "E0", "E1", "E2", "WP", "WC"}),
-    # CH340/CH341 USB-UART: modem inputs have internal pull-ups, R232 an internal pull-down.
-    (re.compile(r"CH34[01]"), {"CTS", "DSR", "RI", "DCD", "R232"}),
-    # CP210x / FT23x USB-UART: unused modem-control inputs may be left open (internal pull-ups).
-    (re.compile(r"CP210\d|FT23[012]"), {"CTS", "DSR", "RI", "DCD"}),
-)
+                "INT2", "IRQ", "ALERT",
+                "NC", "DNC"}  # no-connect pins a symbol types as inputs (HMC5883L NC, SDRAM NC, 27C010 pin 30)
+# Whole pin names that mean an output (LED data out, counter/latch Q, open-drain fault and flag pins, the crystal
+# oscillator's output side, FTDI CBUS, UART handshake outputs). Some symbols type these pins as inputs; an unused
+# output may stay open, so reporting it is wrong (rounds A-I: in 8 ruled findings, none where it was the problem).
+# The crystal's input side (XI, OSC_IN, XTAL1) is still reported.
+_OUTPUT_PIN_NAME = re.compile(r"D_?OUT|S?DO|Q\d{0,2}|Q[A-H]'?|N?FAULTB?|N?FLT|N?FLA?G|XO|XOUT|XSCO|OSCO|OSC_?OUT|"
+                              r"XTAL_?OUT|XTAL2|CLK_?OUT|CBUS\d|N?RTS|N?DTR")
+# Input pins that may float on a part family live in part_facts.PART_FACTS, each with its datasheet source.
 # Control inputs with no guaranteed internal bias (enable/chip-select/output-enable/sleep/shutdown/standby,
 # current-limit and power-good threshold, mode/select, thermistor, line-driver data inputs): left unconnected they
 # float whatever type the symbol gives the pin. RESET is left out: MCU reset pins often have internal pull-ups.
@@ -137,7 +161,7 @@ _THREE_V3 = re.compile(r"3V3|3\.3V")
 SIGNAL_INTERFACE_MIN = 12  # a connector with this many signal nets is a board interface, not a power entry
 # Return nets not named like ground: isolated-converter input minus, RTN, battery B-.
 _RETURN = re.compile(r".*(?:MINUS|RTN|RETURN)|B-|V-|VIN-|-VIN")
-_OUT_PIN = re.compile(r"[+-]?V?OUT\d*[+-]?|[+-]?VO\d*[+-]?")  # also DC/DC-module spellings: +Vo, Vo+, +VOUT, VOUT+
+_OUT_PIN = re.compile(r"[+-]?V?OUT(?:PUT)?\d*[+-]?|[+-]?VO\d*[+-]?")  # also DC/DC-module spellings: +Vo, Vo+, +VOUT, VOUT+
 def _plain_pin(name: str) -> str:
     """Pin name without KiCad text markup and duplicate-name suffix: "V_{BAT}" -> "VBAT",
     "~{RESET}" -> "RESET", "VOUT_2" (second VOUT pin) -> "VOUT"."""
@@ -172,7 +196,7 @@ def is_supply_name(net: str) -> bool:
 
 def i2c_line(net: str) -> str | None:
     tokens = re.split(r"[^A-Z0-9]+", net_label(net))
-    if set(tokens) & ({"SPI"} | _SIGNAL_TOKENS):  # SPI_SCL is a clock, SDA_CTRL a switch control
+    if set(tokens) & ({"SPI", "I2S"} | _SIGNAL_TOKENS):  # SPI_SCL is a clock, I2S_SDA audio data, SDA_CTRL a switch control
         return None
     for line, pattern in _I2C.items():
         if any(pattern.fullmatch(token) for token in tokens):
@@ -184,6 +208,24 @@ def _is_addressable(comp: Component) -> bool:
     return bool(_ADDRESSABLE_LED.search(f"{comp.footprint} {comp.value}"))
 
 
+# Plug-in boards placed as one part (dev boards, Blue/Black Pill, SuperMini, sensor breakouts): their regulator,
+# decoupling, pull-ups and reset parts are on that board, so they are modules, not bare ICs.
+_PLUGIN_BOARD = re.compile(r"DEV.?KIT|DEV.?BOARD|BLUE.?PILL|BLACK.?PILL|SUPER.?MINI|BREAKOUT|(?<![A-Z])GY-?\d{2,3}(?!\d)|"
+                           r"(?<![A-Z])PICO(?:W|2W?|H|_?W)?(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS|D1.?MINI|"
+                           r"ARDUINO.?(?:NANO|MICRO|PRO.?MINI|UNO|MEGA)|PRO.?MICRO|NICE.?NANO|BLE.?MICRO.?PRO|LOLIN|"
+                           r"MEGA.?2560.?PRO|WAVESHARE|S3.?ZERO|C3.?ZERO")
+# A breakout board drawn as a U part: six or fewer pins, a supply and a ground, and otherwise only header names
+# (I2C lines, an interrupt, ultrasonic TRIG/ECHO, a sensor's digital/analog out). Bare chips have more pins or
+# package pins (NC, ADDR, ALERT, WP ...) and sit on chip-package footprints.
+_BREAKOUT_SUPPLY = re.compile(r"VCC|VDD|VIN|V\+|\+?[35]V3?|3V3")
+_BREAKOUT_SIGNAL = re.compile(r"SDA|SCL|INT|TRIG|ECHO|[DA][O0]|DATA|SIG")
+_BREAKOUT_PIN = re.compile(r"GND|" + _BREAKOUT_SUPPLY.pattern + "|" + _BREAKOUT_SIGNAL.pattern)
+# A DC/DC module's pins: an input pair and an output pair named with signs (VIN+/VIN-, OUT+/-VO ...). Op-amps have
+# IN+/IN- but an unsigned OUT, so both pairs are required.
+_MODULE_IN_PIN = re.compile(r"[+-]?V?IN[+-]?")
+_MODULE_OUT_PIN = re.compile(r"[+-]V?(?:OUT|O)|V?(?:OUT|O)[+-]")
+
+
 def part_kind(comp: Component) -> str:
     prefix = (re.match(r"[A-Za-z]+", comp.reference) or [""])[0].upper()
     library = comp.footprint.split(":", 1)[0].upper()
@@ -191,8 +233,12 @@ def part_kind(comp: Component) -> str:
     if library.startswith("CONNECTOR") or "PINHEADER" in text or "PINSOCKET" in text:
         return "connector"
     if (library.startswith("MODULE") or library.startswith("RF_MODULE") or "MODULE" in comp.value.upper()
-            or re.search(r"MODULE|DEV[-_]?KIT", comp.footprint.split(":", 1)[-1].upper())):
+            or re.search(r"MODULE|DEV[-_]?KIT", comp.footprint.split(":", 1)[-1].upper())
+            or (not library.startswith("PACKAGE_")  # a chip package footprint is a chip, whatever the Value says
+                and _PLUGIN_BOARD.search(f"{comp.value} {comp.footprint.split(':', 1)[-1]}".upper()))):
         return "module"
+    if prefix == "C" and parse_value(comp.value, "capacitor"):
+        return "capacitor"  # a capacitor value on whatever footprint the designer reused (LED_SMD 0603 pads)
     if _is_addressable(comp):
         return "ic"
     if prefix == "LED" or library.startswith("LED") or (prefix == "D" and "LED" in text):
@@ -210,6 +256,16 @@ def part_kind(comp: Component) -> str:
             if library.startswith(lib):
                 return guess
         return "other"
+    names = {re.sub(r"[_{}~]", "", pin.name.upper()) for pin in comp.pins}
+    if (kind == "ic" and 3 <= len(names) and len(comp.pins) <= 6 and not library.startswith("PACKAGE_")
+            and all(_BREAKOUT_PIN.fullmatch(n) for n in names) and "GND" in names
+            and any(_BREAKOUT_SUPPLY.fullmatch(n) for n in names) and any(_BREAKOUT_SIGNAL.fullmatch(n) for n in names)):
+        return "module"  # an SSD1306/MAX30102/HC-SR04 breakout: its regulator and capacitors are on the board
+    if (kind == "ic" and len(comp.pins) <= 8 and any(_MODULE_OUT_PIN.fullmatch(n) for n in names)
+            and any(_MODULE_IN_PIN.fullmatch(n) and ("+" in n or "-" in n) for n in names)):
+        return "module"  # a buck/boost board placed as one part: its own input and output capacitors
+    if kind == "resistor" and len({pin.number for pin in comp.pins if pin.number}) >= 4:
+        return "resistor_array"  # an R-prefixed array/network (R_Cat16-4, R_Array_Convex): several resistors
     return kind
 
 
@@ -236,6 +292,8 @@ def parse_resistance(value: str) -> Decimal | None:
 
     SI prefixes are case-sensitive: m is milli (current sense), M is mega.
     """
+    if (named := _KIND_VALUE_SIZE.fullmatch((value or "").strip())) and named.group(1) == "R":
+        value = named.group(2)  # library-style 'R-470R-0402'
     # The trailing part ("1%", "/0.1W") may not hide a unit: "10 k" must never read as 10 Ω.
     match = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*(?:([kKmMrRG])(\d*))?\s*(?:(?i:Ω|ohms?)|(?<=[kKmMG])[rR])?"
                          r"(?:(?:[\s_/]|,(?!\d))(?!\s*[kKmMrRGΩ]).*)?", value or "")
@@ -302,6 +360,10 @@ def _is_return(design: _Design, net: str) -> bool:
     return net in design.grounds or bool(_RETURN.fullmatch(net_label(net)))
 
 
+# AC mains nets: a capacitor from mains to the low-voltage ground would break isolation (AC-DC modules).
+_MAINS = frozenset({"AC", "MAINS", "VAC", "LINE", "NEUTRAL", "110V", "115V", "120V", "220V", "230V", "240V"})
+
+
 def _supply_pins(design: _Design, ic: Component) -> dict[str, list[Pin]]:
     """Pins of an IC that need decoupling, by net.
 
@@ -316,6 +378,7 @@ def _supply_pins(design: _Design, ic: Component) -> dict[str, list[Pin]]:
     for pin in ic.pins:
         name = re.sub(r"[~{}]", "", pin.name.upper())
         if (not pin.net or pin.net.startswith("unconnected-(") or _is_return(design, pin.net) or pin.no_connect
+                or _MAINS.intersection(re.split(r"[^A-Z0-9]+", pin.net.upper()))
                 or _GROUND.fullmatch(name)
                 or any(_NOT_SUPPLY_TOKEN.fullmatch(token) for token in re.split(r"[^A-Z0-9]+", name))):
             continue
@@ -383,12 +446,18 @@ def _not_a_rail(design: _Design, ic: Component, net: str, pins: list[Pin]) -> bo
 # Modules and dev boards carry their own decoupling; the caps beside them are bulk/board caps, not pin bypass.
 _BUILT_IN_DECOUPLING = re.compile(
     r"ESP32[\w-]*-(?:MINI|WROOM|WROVER)|ESP-WROOM|ESP8266MOD|(?<![A-Z])PICO(?![A-Z])|RP2040.?ZERO|XIAO|TEENSY|NODEMCU|WEMOS")
+# Display modules (an LCD/TFT board on a header carries its own regulator and caps); IC sockets hold a target chip.
+_DISPLAY_MODULE = re.compile(r"(?<![A-Z])(?:LCD|TFT)(?![A-Z])")
 # Regulator, charger and LDO families whose pins an untyped netlist does not show as power_out.
 _REGULATOR_PART = re.compile(r"(?<!\d)(?:78|79)[LMS]?\d\d(?!\d)|1117|LM317|BQ2\d{4}|TP40\d\d|MCP73\d+|LDO")
 _SOURCE_PIN = re.compile(r"[+-]?(?:V?OUT|VO|V?BAT|SW|LX|SYS)\d*[+-]?")  # output, charger battery or switch node
+# DC-DC converter modules often drawn with a pin-header symbol.
+_DCDC_MODULE = re.compile(r"MP1584|LM2596|LM2577|XL[46]0\d\d|MT3608|MINI.?360|DC.?DC|BUCK|BOOST|STEP.?(?:DOWN|UP)")
 # Single-gate logic and reset supervisors draw microamps; a far bypass cap is harmless (decoupling.missing still applies).
 _LOW_CURRENT_PART = re.compile(
-    r"74[A-Z]{0,5}1G\d|NC7S[A-Z]?\d|MAX8(?:09|1[012])(?!\d)|APX80[39]|TPS38\d\d|STM8(?:0\d|1\d)(?!\d)|MCP1\d\d(?!\d)")
+    r"74[A-Z]{0,5}1G\d|NC7S[A-Z]?\d|MAX8(?:09|1[012])(?!\d)|APX80[39]|TPS38\d\d|STM8(?:0\d|1\d)(?!\d)|MCP1\d\d(?!\d)|"
+    # Nano-power timers, ideal-diode controllers and small load switches (6 pins or fewer, microamps)
+    r"TPL5[01]\d0|LTC441[2-3]|TPS229\d\d")
 REGULATOR_MAX_PINS = 12  # larger parts with a power_out pin (motor drivers, PMICs) also have signal pins to decouple
 
 
@@ -402,7 +471,7 @@ def _is_linear_amp(ic: Component) -> bool:
 
 
 # Parts drawing microamps whatever their pin count: fuel gauges, power-path controllers (not EEPROMs: writes draw mA).
-_MICROAMP_PART = re.compile(r"MAX1704\d|LTC441[12]")
+_MICROAMP_PART = re.compile(r"MAX1704\d|LTC441[12]|TPL50\d\d|BME280|BMP280|BMP3\d\d|AHT[12]\d|SHT[34]\d|HDC10\d\d")
 
 
 def _r6_low_current(ic: Component) -> bool:
@@ -422,6 +491,23 @@ def _is_regulator(ic: Component) -> bool:
         for pin in ic.pins))
 
 
+# Slow, low-current parts: RTCs, 1-2 gate logic, optocouplers, I/O expanders. Their
+# edges are slow and their supply current small, so a bypass cap a centimetre away still works; beyond
+# that (often the only cap is at the regulator) it is reported as for any other part.
+_SLOW_PART = re.compile(
+    # Not CAN/RS-485 transceivers: their drivers switch tens of mA onto the bus with fast edges.
+    r"DS1[23]\d\d|DS32\d\d|PCF85\d\d|PCF2129|RV-?(?:3028|8803|3032)|MCP79\d{3}|M41T\d\d|"
+    r"74[A-Z]{0,5}[12]G\d|NC7S[A-Z]?\d|H11L\d|6N13[5-9]|PC817|TLP\d{3}|MCP230\d\d|PCF857\d|PCA95[3-7]\d|"
+    r"(?:AT|CAT|M|BR)?24(?:C|LC|AA|FC)\d|"   # I2C EEPROMs
+    r"^(?:N?AND|N?OR|XN?OR|INV|NOT|BUF)\d?$")  # a generic single gate
+SLOW_PART_NEAR_MM = 12.0
+MODULE_NEAR_MM = 12.0   # modules with built-in decoupling and regulators: the nearest capacitor may be farther
+# eFuses and load switches (not USB current-limit switches, which want an output capacitor).
+_LOAD_SWITCH = re.compile(r"TPS259\d\d|TPS22\d{3}|MIC94\d{2,3}|SIP32\d{3}|E-?FUSE|LOAD.?SWITCH|"
+                          r"LM66[12]00|MAX4020\d|IDEAL.?DIODE")   # ideal-diode switches behave the same way
+# Surge stoppers / overvoltage controllers: their datasheets keep capacitors off the raw input on purpose.
+# Surge stoppers and hot-swap controllers: the typical application keeps bulk capacitance off the input (inrush).
+_SURGE_STOPPER = re.compile(r"LTC436[0-9]|LTC4380|LT4363|MAX1690\d|TPS2660\d|LTC42(?:1[0-9]|2[0-2])")
 RAIL_NEAR_MM = 3.0  # "beside the pin" when judging whether a shared rail is well decoupled
 RAIL_BULK_F = Decimal("4.7e-6")
 
@@ -449,6 +535,44 @@ def _rc_filtered(design: _Design, net: str) -> bool:
     return ohms is not None and 1 < ohms <= 1000
 
 
+def _sparse_decoupling(design: _Design, caps: dict[str, list[Component]]) -> list[Finding]:
+    """An IC whose supply pins on one rail form three or more separate groups (pins within 3 mm count as one),
+    where fewer than half the groups have a capacitor within 5 mm: one or two caps shared by a dozen supply pins.
+    Needs placed pins (an audit with PCB positions)."""
+    findings: list[Finding] = []
+    sparse: dict[str, list] = defaultdict(list)
+    for ic in design.of_kind("ic"):
+        if ic.dnp:
+            continue
+        by_net: dict[str, list] = defaultdict(list)
+        for pin in ic.pins:
+            if pin.position_mm and pin.net in design.supplies and pin.net not in design.grounds:
+                by_net[pin.net].append(pin.position_mm)
+        for net, points in sorted(by_net.items()):
+            groups: list[list] = []
+            for point in points:
+                hit = [g for g in groups if any(dist(point, q) <= 3.0 for q in g)]
+                groups = [g for g in groups if g not in hit] + [[point] + [q for g in hit for q in g]]
+            if len(groups) < 3:
+                continue
+            cap_points = [pin.position_mm for cap in caps.get(net, ()) for pin in cap.pins
+                          if pin.net == net and pin.position_mm]
+            served = sum(1 for g in groups if any(dist(a, b) <= DECOUPLING_NEAR_MM for a in g for b in cap_points))
+            if served * 2 < len(groups):
+                sparse[net].append((ic, len(points), len(groups), served))
+    for net, rows in sorted(sparse.items()):   # one finding per rail: the same layout habit on every IC
+        refs = tuple(ic.reference for ic, *_ in rows)
+        shown = "; ".join(f"{ic.reference} ({ic.value}) {pins} pins in {groups} groups, {served} with a capacitor"
+                          for ic, pins, groups, served in rows[:4])
+        findings.append(Finding(
+            "decoupling.far", Severity.WARNING,
+            f"{', '.join(refs[:4])}{', ...' if len(refs) > 4 else ''}: most {net} supply-pin groups have no capacitor nearby",
+            refs, (net,), f"{shown}{'; ...' if len(rows) > 4 else ''}: fewer than half of the separate {net} pin "
+            f"groups have a capacitor within {DECOUPLING_NEAR_MM:g} mm, so the rest are decoupled from afar.",
+            f"Place a 100 nF next to each {net} pin group (the datasheet's reference layout), with a short path to ground."))
+    return findings
+
+
 def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
     """IC supply pins with no capacitor from that net to ground; far caps (placed boards)."""
     design = _Design(snapshot)
@@ -474,25 +598,32 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
     base_returns = design.grounds | {net for net in design.nodes if _is_return(design, net)}
     findings = []
     for ic in design.of_kind("ic"):
+        if _not_built(ic):
+            continue  # unfitted, or a symbol kept off the board: nothing to decouple on the built board
         supply_pins = _supply_pins(design, ic)
         # 1-Wire sensors, references and supervisors in TO-92/SOT-23-3 draw microamps and need no bypass;
         # a 3-pin regulator still does (input/output caps).
         tiny = len(terminals(ic)) <= 3 and not _is_regulator(ic)
-        far_ok = bool(_BUILT_IN_DECOUPLING.search(f"{ic.value} {ic.footprint}".upper())) or _is_regulator(ic) or _r6_low_current(ic) or _is_linear_amp(ic) or bool(_PAIR_ESD.search(ic.value))
+        far_ok = (bool(_BUILT_IN_DECOUPLING.search(f"{ic.value} {ic.footprint}".upper())) or "SOCKET" in ic.footprint.upper()
+                  or bool(_DISPLAY_MODULE.search(ic.value.upper()))) or _is_regulator(ic) or _r6_low_current(ic) or _is_linear_amp(ic) or bool(_PAIR_ESD.search(ic.value))
         # A capacitor to any of the IC's own power/ground pin nets also decouples: stacked
         # domains (cap to the neighbouring rail), protection ICs on a local ground (DW01 B-).
         returns = base_returns | {pin.net for pin in ic.pins if pin.net and (
             _base_type(pin) in {"power_in", "power_out"} or _GROUND.fullmatch(pin.name.upper()))}
         for net, pins in sorted(supply_pins.items()):
             if not caps.get(net):
-                if tiny:
-                    continue
+                if tiny or _SURGE_STOPPER.search(ic.value.upper()) or (_LOAD_SWITCH.search(ic.value.upper()) and all(
+                        _OUT_PIN.fullmatch(_plain_pin(pin.name)) for pin in pins)):
+                    continue  # an eFuse/load-switch output: the load's capacitors, none required at the switch
                 if not _decoupled(design, net, cap_ends, returns - {net}) and not _not_a_rail(design, ic, net, pins):
                     missing[net].append((ic, pins))
                 continue
             # Every pad of the IC on this net counts (SOT-223 tab, repeated supply pads): the nearest one rules.
             points = [pin.position_mm for pin in ic.pins if pin.net == net and pin.position_mm]
-            if not points or (far_ok and not _is_addressable(ic)):
+            # Modules with their own decoupling and regulators still want a capacitor within MODULE_NEAR_MM;
+            # op-amps, low-current parts, ESD arrays, displays and sockets are not judged on distance.
+            remote_only = bool(_BUILT_IN_DECOUPLING.search(f"{ic.value} {ic.footprint}".upper())) or _is_regulator(ic)
+            if not points or (far_ok and not remote_only and not _is_addressable(ic)):
                 continue
             distances = []
             for cap in caps[net]:
@@ -502,9 +633,12 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
                 distances += [(dist(a, b), cap.reference) for a in points for b in cap_points]
             if distances:
                 nearest, ref = min(distances)
+                limit = SLOW_PART_NEAR_MM if _SLOW_PART.search(ic.value.upper()) else DECOUPLING_NEAR_MM
+                if far_ok and not _is_addressable(ic):
+                    limit = MODULE_NEAR_MM
                 if nearest > DECOUPLING_NEAR_MM and _is_addressable(ic):
                     far_leds[net].append((ic, ref, nearest))
-                elif nearest > DECOUPLING_NEAR_MM and not (
+                elif nearest > limit and not (
                         _rc_filtered(design, net) or _well_decoupled_rail(design, net, caps[net])):
                     findings.append(Finding(
                         "decoupling.far", Severity.WARNING,
@@ -515,6 +649,7 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
                         "current placement).",
                         f"Move {ref} (or add a 100 nF) within ~{DECOUPLING_NEAR_MM:g} mm of "
                         f"{ic.reference} {_pin_text(pins[0])}, with a short path to ground."))
+    findings += _sparse_decoupling(design, caps)
     ground = _ground_name(design)
     for net, rows in sorted(far_leds.items()):
         refs = tuple(ic.reference for ic, _, _ in rows)
@@ -537,6 +672,38 @@ def check_decoupling(snapshot: DesignSnapshot) -> list[Finding]:
             f"Add a capacitor from {net} to {ground} next to each supply pin: 100 nF for logic "
             "ICs; regulators need the datasheet value (often 1–10 µF).",
             PASSIVE_USD * len(refs)))
+    return findings + _espressif_module_far(design, caps)
+
+
+# Espressif's module hardware-design guidelines place the 10 uF + 100 nF at the module's 3V3 pin; the module's
+# internal decoupling does not cover a long supply trace. Development boards (DevKitC, D1 mini) are not matched.
+_ESPRESSIF_MODULE = re.compile(r"ESP32(?:-[A-Z]\d)?-(?:WROOM|WROVER|MINI)|ESP-(?:12[EFS]?|07S?|WROOM)")
+
+
+def _espressif_module_far(design: _Design, caps: dict[str, list[Component]]) -> list[Finding]:
+    findings = []
+    for module in design.of_kind("module"):
+        if module.dnp or not _ESPRESSIF_MODULE.search(module.value.upper()):
+            continue
+        for net, pins in sorted(_supply_pins(design, module).items()):
+            points = [pin.position_mm for pin in module.pins if pin.net == net and pin.position_mm]
+            distances = [(dist(a, pad.position_mm), cap.reference) for cap in caps.get(net, ())
+                         for pad in cap.pins if pad.net == net and pad.position_mm for a in points]
+            if not distances:
+                continue
+            nearest, ref = min(distances)
+            if nearest <= MODULE_NEAR_MM or _rc_filtered(design, net) or _well_decoupled_rail(design, net, caps[net]):
+                continue
+            findings.append(Finding(
+                "decoupling.far", Severity.WARNING,
+                f"{module.reference}'s nearest {net} capacitor ({ref}) is {nearest:.1f} mm away",
+                (module.reference, ref), (net,),
+                f"{module.reference} ({module.value}) {', '.join(_pin_text(pin) for pin in pins)} on {net}; the closest "
+                f"capacitor to ground is {ref} at {nearest:.1f} mm (pad to pad, current placement). Espressif's "
+                "module design guidelines place the supply capacitors at the module's 3V3 pin to absorb the radio's "
+                "current bursts.",
+                f"Place a 10 uF and a 100 nF from {net} to ground next to {module.reference} "
+                f"{_pin_text(pins[0])}, with a short path to ground."))
     return findings
 
 
@@ -594,6 +761,23 @@ def _is_rail(design: _Design, net: str) -> bool:
     return net in design.supplies or (net not in design.grounds and any(
         design.kind[comp.reference] == "ic" and _SUPPLY_PIN.fullmatch(pin.name.upper())
         for comp, pin in design.nodes[net]))
+
+
+def _pair_pullup_rail(design: _Design, net: str, other: str) -> bool:
+    """A resistor from the partner I2C line (SDA for SCL and back) also ends on `other`: two resistors
+    from SDA and SCL to one non-ground net are a pull-up pair, whatever that rail is called (e.g. a
+    sensor supply switched by a transistor)."""
+    line = i2c_line(net)
+    if other in design.grounds or _is_return(design, other):
+        return False
+    for comp, _ in design.nodes[other]:
+        nets = two_terminal_nets(comp) if design.kind[comp.reference] == "resistor" else None
+        ohms = parse_resistance(comp.value) if nets else None
+        if nets and other in nets and ohms is not None and ohms >= 100:  # a 0 Ω link routes, it does not pull up
+            far = nets[1] if nets[0] == other else nets[0]
+            if far != net and i2c_line(far) not in {None, line}:
+                return True
+    return False
 
 
 def _breakout(design: _Design, ref: str) -> bool:
@@ -688,10 +872,33 @@ def _jumpered_pullups(design: _Design, net: str) -> list[tuple[Component, str, C
     return found
 
 
+def _switched_pullup_rail(design: _Design, net: str, real) -> tuple[str, str, str, tuple[str, ...]] | None:
+    """(rail, source, switch, always-on ICs) when every pull-up goes to one rail that a transistor switches from
+    another rail, and an IC on the bus is powered from that other rail instead."""
+    rails = {rail for _, rail, _ in real}
+    if len(rails) != 1:
+        return None
+    rail = next(iter(rails))
+    for switch, _ in design.nodes.get(rail, ()):
+        if design.kind[switch.reference] != "transistor":
+            continue
+        sources = {pin.net for pin in switch.pins if pin.net != rail and _is_rail(design, pin.net)
+                   and pin.net not in design.grounds}
+        for source in sorted(sources):
+            # The bus master staying on is the usual low-power design (sensor and its pull-ups switched off together).
+            always_on = tuple(sorted(comp.reference for comp, _ in design.nodes[net] if design.kind[comp.reference] == "ic"
+                                     and not _mcu_like(design, comp)
+                                     and any(_base_type(p) == "power_in" and p.net == source for p in comp.pins)
+                                     and not any(p.net == rail for p in comp.pins)))
+            if always_on:
+                return rail, source, switch.reference, always_on
+    return None
+
+
 def check_i2c_pullups(snapshot: DesignSnapshot) -> list[Finding]:
     """SDA/SCL lines: missing, redundant, mixed-rail, 0 Ω or out-of-range pull-ups."""
     design = _Design(snapshot)
-    findings = []
+    findings, reported_switch = [], set()
     for net in sorted(design.nodes):
         line = i2c_line(net)
         if line is None or "resistor_array" in design.kinds_on(net):
@@ -704,7 +911,7 @@ def check_i2c_pullups(snapshot: DesignSnapshot) -> list[Finding]:
             if not nets or net not in nets:
                 continue
             other = nets[1] if nets[0] == net else nets[0]
-            if _is_rail(design, other):
+            if _is_rail(design, other) or _pair_pullup_rail(design, net, other):
                 pullups.append((comp, other, parse_resistance(comp.value)))
         zero = [row for row in pullups if row[2] == 0]
         for comp, rail, _ in zero:
@@ -715,11 +922,15 @@ def check_i2c_pullups(snapshot: DesignSnapshot) -> list[Finding]:
                 "the bus can never be pulled low.",
                 f"Change {comp.reference} to a pull-up value, e.g. 4.7 kΩ (100 kHz) or 2.2 kΩ (400 kHz)."))
         real = [row for row in pullups if row[2] != 0]
-        devices = sorted(ref for ref in design.refs_on(net) if design.kind[ref] == "ic")
+        # ESD/TVS arrays with a U reference sit on the bus but are not I2C devices.
+        devices = sorted(ref for ref in design.refs_on(net) if design.kind[ref] == "ic"
+                         and not _PROTECTION_VALUE.search(f"{design.parts[ref].value} {design.parts[ref].footprint}".upper()))
         built_in = _module_pullups(design, net)
         if built_in and real and all(ohms for _, _, ohms in real):
             findings += _combined_pullup(net, real, built_in)
         if not pullups and not built_in:
+            if not devices:
+                continue  # only protection parts and connectors on the line
             if _spi_bus(design, net):
                 continue  # SDA/SCL pins of an SPI display: no pull-ups needed
             if _jumpered_pullups(design, net):
@@ -752,6 +963,19 @@ def check_i2c_pullups(snapshot: DesignSnapshot) -> list[Finding]:
                 f"Add one pull-up from {net} to the bus supply, e.g. 4.7 kΩ (100 kHz) or 2.2 kΩ (400 kHz). "
                 "MCU internal pull-ups (~20–50 kΩ) only suit short, slow (≤100 kHz) buses.", PASSIVE_USD))
             continue
+        if (switched := _switched_pullup_rail(design, net, real)) and switched[:2] not in reported_switch:
+            reported_switch.add(switched[:2])
+            rail, source, switch, always_on = switched
+            findings.append(Finding(
+                "i2c.pullup.mixed_rails", Severity.WARNING,
+                f"I2C pull-ups go to switched rail {rail}, but {', '.join(always_on)} {'stays' if len(always_on) == 1 else 'stay'} "
+                f"powered from {source}",
+                (*sorted(comp.reference for comp, _, _ in real), switch, *always_on), (net, rail, source),
+                f"{', '.join(comp.reference for comp, _, _ in real)} pull {line} up to {rail}, which {switch} switches "
+                f"from {source}; {', '.join(always_on)} on the same bus run from {source}. With {rail} off the bus has "
+                "no pull-ups (and parts on the dead rail can clamp it low), so the always-on parts cannot talk.",
+                f"Pull the bus up to {source} (the rail every bus device shares when powered), or put the unswitched "
+                "parts on their own bus."))
         for comp, rail, ohms in real:
             if ohms is not None and (ohms < 1000 or ohms > 100_000):
                 findings.append(Finding(
@@ -830,7 +1054,7 @@ def check_led_resistors(snapshot: DesignSnapshot) -> list[Finding]:
                     and len(design.nodes.get(net, ())) == 2}
         ends = sorted(nets - internal)
         rails = [net for net in ends if net in design.supplies or net in design.grounds]
-        names = " → ".join(refs)
+        names = ("LED " if len(refs) == 1 else "LED chain ") + " → ".join(refs)   # say what D1 is
         if len(ends) == 2 and len(rails) == 2 and any(net in design.supplies for net in rails):
             findings.append(Finding(
                 "led.no_resistor", Severity.ERROR,
@@ -866,21 +1090,44 @@ def _repeats_pin_name(net: str, pin: Pin) -> bool:
     def alias(name: str) -> str:
         return re.sub(r"^(?:GPIO|GP|IO|P)(?=[A-K]?\d)", "", name)
     label = net_label(net)
+    tokens = re.split(r"[/\s,\\]+", pin.name.upper())
+    if label in tokens and _PORT_NAME.fullmatch(label.split("_")[0]):
+        return True  # the whole port-style pin name repeated (GPIO27_ADC1 on the pin GPIO27_ADC1)
     return bool(_PORT_NAME.fullmatch(label)) and any(
-        _PORT_NAME.fullmatch(token) and alias(token) == alias(label)
-        for token in re.split(r"[/\s,\\]+", pin.name.upper()))
+        _PORT_NAME.fullmatch(token) and alias(token) == alias(label) for token in tokens)
+
+
+def _label_names_pin(net: str, pin: Pin) -> bool:
+    """The label names the pin's own function (RUN on RUN, Reset on RESET_N, Safe on SAFEBOOT_N), not another
+    signal (DTS on CTS): a label for another signal suggests a connection that was meant to be made."""
+    label = {t for t in re.split(r"[^A-Z0-9]+", net_label(net).upper()) if len(t) >= 2}
+    name = {t for t in re.split(r"[^A-Z0-9]+", re.sub(r"[~{}]", "", pin.name.upper())) if len(t) >= 2}
+    return any(a == b or (min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a)))
+               for a in label for b in name)
 
 
 # Template labels on a connector pin that only name the header pin's function (Raspberry Pi 40-pin header etc.).
 _R6_STANDARD_LABEL = re.compile(
     r"\d{1,2}|GPIO_?\d*|IO_?\d+|[DA]\d{1,2}|P[A-K]?\d{1,3}|ID_S(?:[DC]L?|DA)|[TR]XD?\d?|SDA\d?|SCL\d?|SCLK|SCK|MOSI|MISO|CE\d|CS\d?"
-    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*")
+    r"|PWM\d*|PCM|CLK|FS|DIN|DOUT|SPI\d*|I2C\d*|UART\d*|GP?CLK\d*|GP\d{1,2}"
+    r"|IOREF|AREF|N?RE?SE?T|RAW")  # Arduino shield-header template labels
 
 
 def _r6_documentation_label(net: str, pin: Pin) -> bool:
-    label = re.sub(r"[\[\]]", "", net_label(net))
+    label = re.sub(r"[\[\]*~{}]", "", net_label(net))
     atoms = [a for a in re.split(r"[./\s]+", label) if a]
     return label == pin.name.upper() or (bool(atoms) and all(_R6_STANDARD_LABEL.fullmatch(a) for a in atoms))
+
+
+# Headers drawn from a template that labels every pin: Arduino shield headers, Raspberry Pi GPIO headers,
+# dev-board sockets. Other connectors' supply pins (an ISP header's VCC, a board-to-board power input) stay checked.
+# KiCad's Arduino shield template names its 8-pin power header just "Power".
+_TEMPLATE_HEADER = re.compile(r"ARDUINO|SHIELD|RASPBERRY|(?<![A-Z])RPI|RASPI|PI_?HAT|(?<![A-Z])PI_?HEADER|GPIO|DEV.?KIT|DEV.?BOARD|"
+                              r"NUCLEO|MORPHO|LAUNCHPAD|BOOSTERPACK|(?<![A-Z])TIVA|(?<![A-Z])PICO(?![A-Z])|ESP32|XIAO|"
+                              r"PRO.?MICRO|^POWER .*1X08")
+
+
+_MOUNTING_HOLE_NET = re.compile(r"MOUNTING.?HOLE")
 
 
 def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
@@ -903,8 +1150,17 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         if _repeats_pin_name(net, pin):
             continue  # a label that only echoes the pin's own GPIO/port name documents an unused pin
-        if design.kind[comp.reference] == "connector" and _r6_documentation_label(net, pin):
+        if (design.kind[comp.reference] in {"ic", "module"} and pin_fact(_part_text(comp), pin.name)
+                and _label_names_pin(net, pin)):
+            continue  # the datasheet lets this pin stay unconnected and the label only names the pin
+        plugin = design.kind[comp.reference] == "module" and bool(
+            _PLUGIN_BOARD.search(f"{comp.value} {comp.footprint.split(':', 1)[-1]}".upper()))
+        if (design.kind[comp.reference] == "connector" or plugin) and _r6_documentation_label(net, pin):
             continue  # template label naming the header pin's standard function (GPIO17, ID_SD, TXD ...)
+        if plugin and (_base_type(pin) in {"power_in", "power_out"} or is_supply_name(net)):
+            continue  # an unused supply pin of a dev board (its 3V3 output, its USB 5V): the board makes it
+        if _MOUNTING_HOLE_NET.search(net_label(net).upper()):
+            continue  # a mounting hole placed on the PCB only (no schematic symbol) is the net's other end
         twins = sorted(other for other in by_label[net_label(net)]
                        if other != net and len(design.nodes[other]) > 1)
         if twins:
@@ -919,8 +1175,14 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
         # Keep label-scope diagnostics above, but an unpopulated part alone
         # does not make a useful single-pin warning. Keep every node in the
         # design so DNP metadata cannot hide findings about fitted parts.
-        if comp.dnp:
-            continue
+        if _not_built(comp):
+            continue  # unfitted, or a reference drawing kept off the board
+        if (design.kind[comp.reference] == "connector" and (is_supply_name(net) or _base_type(pin) == "power_in")
+                and (_TEMPLATE_HEADER.search(f"{comp.value} {comp.footprint}".upper())
+                     or _TEMPLATE_HEADER.search(comp.reference.upper()))):  # a LaunchPad header named TIVA13
+            continue  # a template header's supply pin the board does not use (Arduino shield +3V3/VIN, Pi 3V3)
+        if comp.reference.upper().startswith("K") and pin.name.upper() in {"NC", "NC1", "NC2"}:
+            continue  # the unused normally-closed contact of a relay used as normally-open
         quiet = design.kind[comp.reference] in {"connector", "testpoint", "mounting"}
         findings.append(Finding(
             "net.single_pin", Severity.INFO if quiet else Severity.WARNING,
@@ -928,7 +1190,33 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
             f"{net} has a single connection ({comp.reference} {_pin_text(pin)}).",
             "Check the label spelling (labels join only on identical names) or connect it; "
             "remove the label if the pin is meant to be unused."))
-    return _group_escape_labels(findings)
+    return _group_escape_labels(findings) + _open_ended_passives(design)
+
+
+def _open_ended_passives(design: _Design) -> list[Finding]:
+    """A fitted resistor, capacitor or inductor with one end wired and the other on no net at all (KiCad's
+    unconnected-(...) or an unnamed one-pin net): the wire to that end is missing, so the part does nothing."""
+    hits = []
+    for comp in design.snapshot.components:
+        if (comp.dnp or "exclude_from_board" in comp.fields or len(comp.pins) != 2
+                or design.kind[comp.reference] not in {"resistor", "capacitor", "inductor", "ferrite"}):
+            continue
+        open_ends = [pin for pin in comp.pins if pin.net and not net_label(pin.net) and not pin.no_connect
+                     and len(design.nodes.get(pin.net, ())) == 1]
+        wired = [pin for pin in comp.pins if pin not in open_ends and len(design.nodes.get(pin.net, ())) > 1]
+        if len(open_ends) == 1 and len(wired) == 1:
+            hits.append((comp, open_ends[0], wired[0]))
+    if not hits:
+        return []
+    refs = tuple(comp.reference for comp, _, _ in hits)
+    return [Finding(
+        "net.single_pin", Severity.WARNING,
+        f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: one end of the part connects nowhere", refs,
+        tuple(open_end.net for _, open_end, _ in hits),
+        "; ".join(f"{comp.reference} ({comp.value}) {_pin_text(wired)} is on {wired.net}, but {_pin_text(open_end)} "
+                  "has no connection" for comp, open_end, wired in hits[:6])
+        + ". A two-terminal part with one end open carries no current, so it does nothing in the circuit.",
+        "Draw the missing wire to the open end, or remove the part if it is not needed.")]
 
 
 # More dangling labels than this on one part reads as a pin-out ("escape label") sheet, not typos.
@@ -958,10 +1246,14 @@ def _group_escape_labels(findings: list[Finding]) -> list[Finding]:
 def _open_net(design: _Design, ic: Component, pin: Pin) -> bool:
     """Nothing else on the pin's net, or only DNP parts that include a stuffing option (a resistor
     or capacitor): unfitted, the pin is open in the default build. DNP headers and test points
-    alone are optional access points to a pin that is meant to be left open."""
+    alone are optional access points to a pin that is meant to be left open, and a DNP module
+    (Teensy, dev board) is a plug-in board fitted by hand, which drives the pin once it is plugged in."""
     others = [comp for comp, other_pin in design.nodes.get(pin.net, ()) if not (comp is ic and other_pin is pin)]
+    if any(design.kind[comp.reference] == "jumper" for comp in others):
+        return False  # a solder jumper the user bridges to finish the link (snap-off LED columns, options)
     return not others or (all(comp.dnp or _IN4_UNFITTED.search(comp.value) for comp in others)
-                          and any(design.kind[comp.reference] not in {"connector", "testpoint"} for comp in others))
+                          and any(design.kind[comp.reference] not in {"connector", "testpoint", "module"}
+                                  for comp in others))
 
 
 def _in4_input_like(pin: Pin) -> bool:
@@ -985,20 +1277,194 @@ def _is_gpio(pin: Pin) -> bool:
     return any(_GPIO_TOKEN.fullmatch(t) for t in tokens) and not any(_STRAP_TOKEN.fullmatch(t) for t in tokens)
 
 
+_OPAMP_PART = re.compile(r"(?<![A-Z0-9])(?:LM324|LM358|LM2904|LM2902|TL07[124]|TL08[124]|NE5532|MC33078|RC4558|"
+                         r"LM833|MCP600[1-4]|MCP6L0[124]|LMV32[14]|LMV358|AS358|AS324)")
+
+
+def _unused_amp_input(pin: Pin, opamp: bool) -> bool:
+    """A no-connect-flagged amplifier input: named +/-/IN+/IN-, or unnamed on a known op-amp family."""
+    if pin.electrical_type.strip().lower() != "input+no_connect":
+        return False
+    name = re.sub(r"[~{}\s]", "", pin.name.upper())
+    return bool(_AMP_INPUT_PIN.fullmatch(name)) or (opamp and not name)
+
+
+# Inputs that a no-connect flag does not make safe, by part family: (part, pin name, why, what to do).
+_MUST_TIE = (
+    (re.compile(r"PIC1[68][A-Z]*\d"), re.compile(r"(?:^|/)PGM(?:$|/)"),
+     "is the low-voltage-programming entry pin; with LVP enabled (the erased default) a floating PGM can put the "
+     "chip into programming mode", "Pull PGM down (about 10k to ground), or disable LVP in the configuration bits."),
+    (re.compile(r"(?:MAX|SP|ST|ICL|TRS)3232|MAX3222|MAX3221|SP3222"), re.compile(r"T\d_?IN|DIN\d"),
+     "is a CMOS RS-232 driver input with no internal pull-up",
+     "Tie unused driver inputs to VCC or ground, as the datasheet asks."),
+    (re.compile(r"LM731\d\d|LM7310\d|TPS2594\d|TPS2595\d"), re.compile(r"PGTH"),
+     "is the power-good comparator input; TI asks not to leave it floating (a floating comparator input can draw "
+     "extra current)", "Tie PGTH to ground when PG is unused, or set the threshold with a divider."),
+    (re.compile(r"RTL815[23]"), re.compile(r"ENSWREG"),
+     "is a power-on latch that selects the internal switching regulator or LDO mode, with no documented default",
+     "Strap ENSWREG high or low as the datasheet's reference design does."),
+)
+
+
+_ESP32C3 = re.compile(r"ESP32-?C3(?!.*(?:DEVKIT|SUPER|XIAO|ZERO|LUATOS))|ESP8685")
+
+
+def _esp32c3_straps_open(design: _Design, ic: Component) -> list[Finding]:
+    """ESP32-C3 (chip or bare module): IO2 and IO8 must read high at reset for serial download, and nothing on the
+    chip or module pulls them up. Reported when a strap's net has no resistor to a supply and nothing that drives it
+    (only headers, test points, capacitors or series resistors to other nets)."""
+    if not _ESP32C3.search(f"{ic.value} {ic.fields.get('lib_id', '')}".upper()):
+        return []
+    open_pins = []
+    for pin in ic.pins:
+        name = re.sub(r"[~{}\s]", "", pin.name.upper())
+        if not re.fullmatch(r"(?:GPIO|IO)(?:2|8)(?:/\S*)?", name) or not pin.net or pin.net.startswith("unconnected-("):
+            continue
+        others = [comp for comp, _ in design.nodes.get(pin.net, ()) if comp is not ic]
+        pulled = any(design.kind[comp.reference] == "resistor"
+                     and set(two_terminal_nets(comp) or ()) - {pin.net} & (design.supplies | design.grounds)
+                     for comp in others)
+        passive = all(design.kind[comp.reference] in {"connector", "testpoint", "resistor", "capacitor"}
+                      for comp in others)
+        if not pulled and passive:
+            open_pins.append(pin)
+    if not open_pins:
+        return []
+    return [Finding(
+        "pin.input_floating", Severity.INFO,
+        f"{ic.reference} strapping pin{'s' if len(open_pins) > 1 else ''} "
+        f"{', '.join(re.sub(r'/.*', '', pin.name) for pin in open_pins)} not pulled up",
+        (ic.reference,), tuple(pin.net for pin in open_pins),
+        f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in open_pins)} reach only "
+        "headers, test points or series resistors. The ESP32-C3 samples IO2 and IO8 at reset, serial download needs "
+        "both high, and neither has a pull-up inside the chip or module.",
+        "Add a 10k pull-up to 3.3 V on each (Espressif's reference design does).")]
+
+
+def _stm32f1_boot1_open(design: _Design, ic: Component) -> list[Finding]:
+    """STM32F1: with BOOT0 high, PB2/BOOT1 picks system memory or SRAM; open, the choice is random. Only where BOOT0
+    can actually go high (not tied to ground, directly or through a resistor)."""
+    if not re.match(r"STM32F10\d|GD32F10\d", ic.value.upper()):
+        return []
+    names = {pin: re.sub(r"[~{}\s]", "", pin.name.upper()) for pin in ic.pins}
+    boot0 = next((pin for pin in ic.pins if names[pin] == "BOOT0"), None)
+    boot1 = next((pin for pin in ic.pins if re.fullmatch(r"PB2(?:/BOOT1)?|BOOT1", names[pin])), None)
+    if boot0 is None or boot1 is None or not boot0.net or boot0.net in design.grounds:
+        return []
+    if boot1.net and not (boot1.net.startswith("unconnected-(") or _open_net(design, ic, boot1)):
+        return []
+    others = [comp for comp, pin in design.nodes.get(boot0.net, ()) if comp is not ic]
+    if all(design.kind[comp.reference] == "resistor" and set(two_terminal_nets(comp) or ()) - {boot0.net}
+           <= design.grounds for comp in others):
+        return []  # BOOT0 held low: BOOT1 never matters
+    return [Finding(
+        "pin.input_floating", Severity.INFO, f"{ic.reference} BOOT1 (PB2) is open while BOOT0 can be set high",
+        (ic.reference,), tuple(net for net in (boot0.net, boot1.net) if net),
+        f"{ic.reference} ({ic.value}) {_pin_text(boot1)} is open and BOOT0 ({boot0.net}) reaches "
+        f"{', '.join(comp.reference for comp in others)}, so it can be driven high. With BOOT0 = 1 the STM32F1 boots "
+        "from system memory only if BOOT1 = 0; left open, it may boot from SRAM instead.",
+        "Pull PB2/BOOT1 down (10k to ground).")]
+
+
+_FIXED_DIR_TRANSLATOR = re.compile(r"74(?:LVC|AVC|ALVC|AXC|LV)\d*T(?:45|245)|74LVC4245")  # not LVCH: bus hold
+
+
+def _translator_inputs_open(design: _Design, ic: Component, family: str) -> list[Finding]:
+    """Dual-supply bus transceiver (74xxT45 / xT245 / LVC4245) with its single DIR pin tied to a rail: the port on
+    the input side then has CMOS inputs, and the datasheets ask for unused ones to be tied high or low."""
+    if not _FIXED_DIR_TRANSLATOR.search(family):
+        return []
+    names = {pin: re.sub(r"[~{}\s]", "", pin.name.upper()) for pin in ic.pins}
+    dirs = [pin for pin in ic.pins if names[pin].startswith("DIR")]
+    if len(dirs) != 1 or not dirs[0].net:
+        return []
+    enables = [pin for pin in ic.pins if re.fullmatch(r"OE|/?OE\d*|NOE", names[pin])]
+    if any(pin.net in design.supplies for pin in enables):
+        return []  # outputs disabled for good: nothing is translated
+    if dirs[0].net in design.grounds:
+        side = "B"
+    elif dirs[0].net in design.supplies:
+        side = "A"
+    else:
+        return []
+    open_pins = [pin for pin in ic.pins if re.fullmatch(side + r"\d*", names[pin])
+                 and (not pin.net or _open_net(design, ic, pin))]
+    if not open_pins:
+        return []
+    return [Finding(
+        "pin.input_floating", Severity.INFO,
+        f"{ic.reference} unused {side}-side inputs left open ({', '.join(pin.name for pin in open_pins)})",
+        (ic.reference,), tuple(pin.net for pin in open_pins if pin.net),
+        f"{ic.reference} ({ic.value}) DIR is tied to {dirs[0].net}, so the {side} port is the input side, but "
+        f"{', '.join(_pin_text(pin) for pin in open_pins)} {'is' if len(open_pins) == 1 else 'are'} open. These are "
+        "CMOS inputs with no bus hold; floating, they can sit mid-rail and draw extra supply current.",
+        f"Tie the unused {side}-side inputs to ground or to that port's VCC, as the datasheet asks.")]
+
+
+def _flagged_must_tie(design: _Design, ic: Component, family: str) -> list[Finding]:
+    findings = []
+    for part_re, pin_re, why, fix in _MUST_TIE:
+        if not part_re.search(family):
+            continue
+        open_pins = [pin for pin in ic.pins if pin_re.search(re.sub(r"[~{}\s]", "", pin.name.upper()))
+                     and (not pin.net or _open_net(design, ic, pin))]
+        if open_pins:
+            findings.append(Finding(
+                "pin.input_floating", Severity.INFO,
+                f"{ic.reference} {', '.join(pin.name for pin in open_pins)} left open",
+                (ic.reference,), tuple(pin.net for pin in open_pins if pin.net),
+                f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in open_pins)} is open; it {why}.",
+                fix))
+    return findings
+
+
+def _part_text(comp: Component) -> str:
+    """Value, MPN and footprint name, upper case: what part_facts patterns match. The part number may be only in
+    the footprint name (Value "~", footprint "ICM7555-PDIP")."""
+    return f"{comp.value} {mpn_of(comp) or ''} {comp.footprint.split(':', 1)[-1]}".upper()
+
+
+def _not_built(comp: Component) -> bool:
+    """Unfitted (DNP) or kept off the PCB (exclude_from_board): the symbol is not a part on the built board."""
+    return comp.dnp or "exclude_from_board" in comp.fields
+
+
 def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
     """IC input pins (schematic pin type) left unconnected without a no-connect flag."""
     design = _Design(snapshot)
-    findings = []
+    findings = [found for chip in design.of_kind("ic", "module") if not chip.dnp
+                for found in _esp32c3_straps_open(design, chip)]
     for ic in design.of_kind("ic"):
         text = f"{ic.value} {ic.footprint}".upper()
-        # TVS/ESD arrays and LED displays: unused channels/segments may stay open.
-        if _PROTECTION_VALUE.search(text) or _LED_PART.search(text):
+        # TVS/ESD arrays and LED displays: unused channels/segments may stay open. An unfitted (DNP) part or a
+        # symbol kept off the board (block diagrams, reference drawings) has no pins on the built board to float.
+        if _PROTECTION_VALUE.search(text) or _LED_PART.search(text) or _not_built(ic):
             continue
         family = f"{ic.value} {mpn_of(ic) or ''}".upper()
-        open_ok = {name for part_re, names in _OPEN_OK_BY_PART if part_re.search(family) for name in names}
+        part_text = _part_text(ic)
+        open_ok = open_ok_names(part_text)
+        # An op-amp's unused section: a no-connect flag does not make its inputs safe to float (they pick up
+        # noise and the section can oscillate or draw extra current); datasheets ask to tie them off.
+        opamp = bool(_OPAMP_PART.search(family))
+        findings += _flagged_must_tie(design, ic, family)
+        findings += _translator_inputs_open(design, ic, family)
+        findings += _stm32f1_boot1_open(design, ic)
+        spare = [pin for pin in ic.pins if _unused_amp_input(pin, opamp) and _open_net(design, ic, pin)]
+        if spare:
+            findings.append(Finding(
+                "pin.input_floating", Severity.INFO,
+                f"{ic.reference} has an unused amplifier section with open inputs "
+                f"({', '.join(pin.name or pin.number for pin in spare)})", (ic.reference,),
+                tuple(pin.net for pin in spare),
+                f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in spare)} are amplifier inputs flagged "
+                "no-connect. Floating inputs of an unused op-amp section pick up noise; the section can oscillate "
+                "or draw extra supply current.",
+                "Tie the unused section off as the datasheet suggests: + input to a mid-rail or ground reference "
+                "and the output to the - input (voltage follower)."))
         floating = [pin for pin in ic.pins if _in4_input_like(pin)
                     and _open_net(design, ic, pin) and not _is_gpio(pin)
                     and not _TRIM_PIN.search(pin.name.upper())
+                    and not _OUTPUT_PIN_NAME.fullmatch(re.sub(r"[~{}#]", "", pin.name.upper()))
                     and not set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & (_OPEN_OK_PIN | open_ok)]
         if not floating:
             continue
@@ -1059,7 +1525,11 @@ def check_usbc_cc(snapshot: DesignSnapshot) -> list[Finding]:
         return []
     findings = []
     for conn in design.of_kind("connector"):
-        if "USB_C" not in f"{conn.value} {conn.footprint}".upper():
+        names = {pin.name.strip().upper() for pin in conn.pins}
+        # By name, or by pins (CC1, CC2 and VBUS) when the part is only a manufacturer number.
+        text = f"{conn.value} {conn.footprint}".upper()
+        if "USB_C" not in text and (re.search(r"USB_?[AB]|MICRO|MINI", text) or not (
+                {"CC1", "CC2"} <= names and any(name.startswith("VBUS") for name in names))):
             continue
         cc_pins = [pin for pin in conn.pins if pin.name.strip().upper() in {"CC1", "CC2"}]
         # Duplicate, unnamed, disconnected, or shorted CC pins are ambiguous.
@@ -1108,16 +1578,65 @@ def check_usbc_cc(snapshot: DesignSnapshot) -> list[Finding]:
                 PASSIVE_USD * len(missing)))
     return findings
 
+# Linear/switching Li-ion chargers and power-path managers whose BAT pin meets the cell directly.
+_LI_CHARGER = re.compile(r"TP40[5-6]\d|TP4057|MCP738\d\d|BQ240\d\d|BQ241\d\d|BQ2589\d|BQ2560\d|BQ2512\d|LTC40[5-9]\d|"
+                         r"IP5\d{3}|CN3\d{3}|MAX155[45]|MAX1811|SGM4056|LP4056|ETA6\d{3}|BQ25\d{3}", re.IGNORECASE)
+
+
+# Single-cell protection ICs and their dual-FET partners: they cut the pack off on reversal/short in the - path.
+_CELL_PROTECTION = re.compile(r"DW01|FS8205|BQ297\d\d|S-82[0-9]{2}|XB\d{4}|AP9101|HY2113|CW1\d{3}|SKCL\d{4}", re.IGNORECASE)
+
+
+def _protects(design: _Design, part: Component, rail: set[str] | None = None) -> bool:
+    """Fuses protect. A diode protects in series (anode on the rail) or as a shunt to ground (cathode on the rail,
+    anode on ground); with its anode on another net it is a flyback, catch or bootstrap diode. A P-channel MOSFET
+    only blocks a reversed input when its gate goes to ground (directly, or through a resistor with no supply on
+    the gate): gated from VBUS/5V it is a load-sharing switch whose body diode conducts a reversed cell. An
+    N-channel MOSFET or NPN on the positive rail is a switch or bridge leg (an ideal-diode controller's N-FET is
+    excused by the controller). Unidentified transistors keep the benefit of the doubt."""
+    kind = design.kind[part.reference]
+    if kind == "diode" and rail:
+        from .rules_ratings import _ANODE, _CATHODE, _led_pin_net
+        anode, cathode = _led_pin_net(part, _ANODE), _led_pin_net(part, _CATHODE)
+        if anode and cathode and anode not in rail and cathode in rail and anode not in design.grounds:
+            return False
+    if kind != "transistor":
+        return True
+    from .rules_parts import _transistor_type
+    from .rules_ratings import _P_PART
+    if not _P_PART.search(f"{part.value} {part.fields.get('lib_id', '')}"):
+        named = _transistor_type(part.value) or _transistor_type(part.fields.get("lib_id", "").rsplit(":", 1)[-1])
+        return named not in {"N-channel MOSFET", "NPN transistor"}
+    gate = next((pin.net for pin in part.pins if re.fullmatch(r"G|GATE", pin.name.strip().upper())), None)
+    if gate is None:
+        return True
+    if gate in design.grounds:
+        return True
+    if gate in design.supplies:
+        return False
+    return any(design.kind[comp.reference] in {"resistor", "diode"} and any(pin.net in design.grounds for pin in comp.pins)
+               for comp, _ in design.nodes.get(gate, ())) and not any(
+        pin.net in design.supplies for comp, _ in design.nodes.get(gate, ()) for pin in comp.pins
+        if comp is not part and design.kind[comp.reference] == "resistor" and pin.net != gate and pin.net not in design.grounds)
+
+
 def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
     """Connectors carrying a supply and ground with no protection part on that supply."""
     design = _Design(snapshot)
     protective = {"diode", "fuse", "transistor"}
     exposed_on: dict[str, list[Component]] = defaultdict(list)  # undriven, unprotected supply -> connectors
     verdict: dict[str, bool] = {}
+    battery_guard = any(_CELL_PROTECTION.search(comp.value) for comp in snapshot.components if not comp.dnp)
     for conn in design.of_kind("connector"):
         nets = set(terminals(conn).values())
+        if conn.dnp:
+            continue  # not fitted: nothing plugs in there
         if _NOT_POWER_ENTRY.search(f"{conn.value} {conn.footprint}".upper()):
             continue  # card sockets, M.2, SWD/Tag-Connect: loads and programming pads
+        if _DCDC_MODULE.search(conn.value.upper()):
+            continue  # a buck/boost module drawn as a header is a source, not a power entry
+        if {"OUT", "OUTPUT", "LOAD"} & set(re.split(r"[^A-Z0-9]+", conn.value.upper())):
+            continue  # labelled as an output (Battery_conn_out, LOAD): power leaves the board there
         if not any(net in design.grounds or _RETURN.fullmatch(net_label(net)) for net in nets):
             continue
         signals = {n for n in nets if net_label(n) and n not in design.grounds and n not in design.supplies}
@@ -1129,20 +1648,34 @@ def check_connector_protection(snapshot: DesignSnapshot) -> list[Finding]:
         for net in sorted(nets & design.supplies):
             if net.startswith("unconnected-(") or len(design.nodes[net]) < 2:
                 continue
+            if set(re.split(r"[^A-Z0-9]+", net_label(net))) & _SIGNAL_TOKENS:
+                continue  # BUCK-EN, 5V_PG: a control line named after a rail, not a power entry
+            if "BAT" in net_label(net) and battery_guard:
+                continue  # a cell-protection IC (DW01A + FS8205) guards the pack from the negative side
             if pi_header and _THREE_V3.search(net_label(net)):
                 continue  # a Raspberry Pi header's 3.3 V pins are the Pi's regulator output, not an input
             if net not in verdict:
                 group = _rail_group(design, net)
                 parts = [design.parts[ref] for n in group for ref in design.refs_on(n)
                          if design.kind[ref] != "connector"]
+                # Fed through a jumper or series part from a rail that another connector brings in: that
+                # connector is the entry and is judged itself; this one only passes the rail on.
+                here = {ref for n in group for ref in design.refs_on(n)}
+                upstream = any(design.kind[ref] == "connector" and ref not in here
+                               for n in _fed_group(design, group) - group if n in design.supplies
+                               for ref in design.refs_on(n))
                 verdict[net] = (
-                    any(_powers_ic(design, n) for n in group)
+                    not upstream
+                    and any(_powers_ic(design, n) for n in group)
                     # Battery terminals take power in even where a charger also drives them.
                     and ("BAT" in net_label(net) or not _drives(design, _fed_group(design, group)))
-                    # An IC/module battery pin (charger BAT, module VBAT/VBACKUP) manages the cell it meets.
+                    # A backup-cell pin (RTC/MCU/module VBAT, VBACKUP) manages the coin cell it meets. A Li-ion
+                    # charger's BAT pin does not: a reversed cell there destroys the charger and can burn.
                     and not any(design.kind[comp.reference] in {"ic", "module"} and _BATTERY_PIN.fullmatch(pin.name.upper())
+                                and not _LI_CHARGER.search(comp.value)
                                 for n in group for comp, pin in design.nodes[n])
-                    and not any(design.kind[part.reference] in protective or _PROTECTION_VALUE.search(part.value)
+                    and not any((design.kind[part.reference] in protective and _protects(design, part, group))
+                                or _PROTECTION_VALUE.search(part.value)
                                 or _PROTECTING_IC.search(part.value)
                                 for part in parts))
             if verdict[net]:
@@ -1184,6 +1717,13 @@ def _rail_group(design: _Design, net: str) -> set[str]:
     return group
 
 
+def _selector(design: _Design, comp: Component) -> bool:
+    """A jumper, or a 2-3 pin header with no ground pin: it links or selects rails, it is no entry."""
+    kind = design.kind[comp.reference]
+    return kind == "jumper" or (kind == "connector" and 2 <= len(terminals(comp)) <= 3
+                                and not any(net in design.grounds for net in comp.nets))
+
+
 def _fed_group(design: _Design, group: set[str]) -> set[str]:
     """group plus the supply nets reached through a series resistor (≤100 Ω), ferrite, fuse or diode,
     and supply nets of the same name: a rail that something on the board feeds, however lossy the link."""
@@ -1196,6 +1736,8 @@ def _fed_group(design: _Design, group: set[str]) -> set[str]:
             nets = two_terminal_nets(comp)
             if nets and current in nets and (_series_link(design, comp, 100) or design.kind[comp.reference] == "diode"):
                 near.append(nets[1] if nets[0] == current else nets[0])
+            elif _selector(design, comp):  # a jumper picks which output feeds the rail
+                fed |= {net for net in comp.nets if net not in design.grounds and net != current}
         for other in near:
             if other in design.supplies and other not in fed:
                 fed.add(other)
@@ -1224,7 +1766,9 @@ def _drives(design: _Design, group: set[str]) -> bool:
                 continue
             other = nets[1] if nets[0] == net else nets[0]
             for chip, chip_pin in design.nodes.get(other, ()):
-                switch = _NOT_SUPPLY_PIN.fullmatch(chip_pin.name.upper()) or _base_type(chip_pin) == "power_out"
+                switch = (_NOT_SUPPLY_PIN.fullmatch(chip_pin.name.upper()) or _base_type(chip_pin) == "power_out"
+                          # LM2596-style bucks name the switch pin OUT
+                          or (_OUT_PIN.fullmatch(_plain_pin(chip_pin.name)) and bool(_DCDC_MODULE.search(chip.value.upper()))))
                 fed_here = any(p.net in group and (_base_type(p) == "power_in" or _VIN_PIN.fullmatch(p.name.upper()))
                                for p in chip.pins)
                 if design.kind[chip.reference] == "ic" and switch and not fed_here:
@@ -1238,6 +1782,21 @@ def _powers_ic(design: _Design, net: str) -> bool:
         _base_type(pin) in {"power_in", "power_out"} or is_supply_name(pin.name)
         or _SUPPLY_PIN.fullmatch(pin.name.upper()))
         for comp, pin in design.nodes[net])
+
+
+# Connector footprints that fix the part on their own (pitch, pin count and series in the name); a generic RJ45 or
+# USB footprint does not, so an empty value there is still reported.
+_NAMED_BY_FOOTPRINT = re.compile(r"(?i)PinHeader|PinSocket|TerminalBlock|Connector_JST|JST_[A-Z]{2,3}_|Molex_|Phoenix|"
+                                 r"Stamp|Castellat|IDC-Header|Wurth_|TestPoint")
+
+
+def _part_number_field(comp: Component) -> bool:
+    """A 'Part', 'Manufacturer' or 'Mfr' field holding something shaped like a part number (letters and digits, no
+    spaces): it names the part even though it is not a standard MPN field. A maker's name (Murata) has no digits."""
+    return any(re.fullmatch(r"(?i)part|manufacturer|mfr|mfg|manf#?|manufacturer_?name|(?:mfr|mfg|manf|manufacturer)\.?[ _]?"
+                            r"part[ _]?(?:nr|no|num|number|#)?\.?", name.strip())
+               and re.fullmatch(r"(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9./#+_-]{4,}", text.strip())
+               for name, text in comp.fields.items() if isinstance(text, str))
 
 
 def check_values(snapshot: DesignSnapshot) -> list[Finding]:
@@ -1257,30 +1816,64 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
                 (supply[0], ground[0]),
                 f"{res.reference} value '{res.value}' connects {supply[0]} directly to {ground[0]}.",
                 f"Give {res.reference} its intended value, or remove it if it is a leftover jumper."))
-    unset, order_only = [], {}
+        crystal = next((comp for comp, _ in design.nodes[nets[0]] if design.kind[comp.reference] == "crystal"
+                        and any(other is comp for other, _ in design.nodes[nets[1]])), None)
+        if crystal is not None and not res.dnp:
+            findings.append(Finding(
+                "value.zero_ohm_short", Severity.WARNING,
+                f"{res.reference} (0 Ω) shorts crystal {crystal.reference}", (res.reference, crystal.reference),
+                tuple(nets),
+                f"{res.reference} value '{res.value}' joins {nets[0]} and {nets[1]}, the two ends of {crystal.reference} "
+                f"({crystal.value}), so the crystal cannot oscillate. A resistor across a crystal is a high-value bias "
+                "resistor (megohms), if one is needed at all.",
+                f"Give {res.reference} the bias value the oscillator asks for, or mark it DNP."))
+    unset, order_only, placeholders, unmarked = [], {}, [], []
     for comp in snapshot.components:
         value, kind = comp.value.strip(), design.kind[comp.reference]
+        if not comp.dnp and re.fullmatch(r"(?i)DNP|DNF|DNM|NOT ?FITTED|NO ?FIT", value):
+            unmarked.append(comp.reference)
+            continue
         if (kind in {"testpoint", "mounting"} or _NOT_A_PART.search(comp.footprint)
                 or _NOT_A_PART_REF.match(comp.reference.upper())):
             continue
         symbol = comp.fields.get("lib_id", "").rsplit(":", 1)[-1].strip().casefold()
         empty = value in _EMPTY_VALUES
-        if not (empty or _GENERIC_VALUE.fullmatch(value)
+        if (empty and kind == "connector" and _NAMED_BY_FOOTPRINT.search(comp.footprint)) or any(re.fullmatch(r"(?i)JLCPCB_IGNORE|exclude_from_bom|dnp", name)
+                                                  and str(text).strip().lower() in {"1", "true", "yes", "y"}
+                                                  for name, text in comp.fields.items()):
+            continue  # a terminal/header/castellation the footprint already names, or a part kept out of the BOM
+        placeholder = not comp.dnp and _is_placeholder(value, kind)
+        # A connector's text ("LED", "Crystal") labels what plugs in; generic names only mean "unset" on the part itself.
+        if not (empty or placeholder or (kind != "connector" and _GENERIC_VALUE.fullmatch(value))
                 or (kind in _GENERIC_SYMBOL_KINDS and symbol and value.casefold() == symbol
                      and not _PART_NUMBER_SYMBOL.search(symbol))):
             continue
-        if not empty and (mpn_of(comp) or any(_STOCK_FIELD.search(name) and text.strip()
-                                              for name, text in comp.fields.items())):
+        if not empty and (mpn_of(comp) or _part_number_field(comp) or any(_STOCK_FIELD.search(name) and text.strip()
+                                                                          for name, text in comp.fields.items())):
             continue  # a generic value ("LED") is fine while an MPN or stock ID names the part
         if not empty and kind in {"resistor", "capacitor", "inductor"} and parse_value(value.split("_")[0], kind):
             continue  # a part-specific symbol named by its value ("20p_0402_C0G_50V") does carry the value
         code = lcsc_code(comp) or next((text.strip() for name, text in comp.fields.items()
                                         if name.strip().casefold() in _ORDER_FIELDS and text.strip()), "")
-        if code and not mpn_of(comp):
+        if placeholder:
+            # An order code (LCSC or a JLC part field) fixes the variant the template leaves open (nRF52810-QFxx).
+            if not (code or any("JLC" in name.upper() and text.strip() for name, text in comp.fields.items())):
+                placeholders.append(comp.reference)
+        elif code and not mpn_of(comp):
             if kind not in {"led", "diode"}:  # "LED" plus an order code is normal; a passive needs its value
                 order_only[comp.reference] = code
         else:
             unset.append(comp.reference)
+    if unmarked:
+        unmarked.sort(key=lambda ref: (re.sub(r"\d+", "", ref), int(re.sub(r"\D", "", ref) or 0)))
+        findings.append(Finding(
+            "value.dnp_not_marked", Severity.INFO,
+            f"{len(unmarked)} part{'s' if len(unmarked) != 1 else ''} with the value 'DNP' {'are' if len(unmarked) != 1 else 'is'} "
+            f"not marked Do-not-populate ({', '.join(unmarked[:6])}{', …' if len(unmarked) > 6 else ''})",
+            tuple(unmarked), (), "The value says not to fit them, but the symbol's DNP attribute is off, so they still go "
+            "into the BOM and placement files as a part called 'DNP'.",
+            "Tick 'Do not populate' (and 'Exclude from BOM' if wanted) in the symbol properties, and give the part its "
+            "real value for when it is fitted."))
     unset.sort()
     if unset:
         shown = ", ".join(f"{ref} '{design.parts[ref].value}'" for ref in unset[:8])
@@ -1291,6 +1884,16 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
             tuple(unset), (),
             f"Values still show the symbol default: {shown}" + (" …" if len(unset) > 8 else "") + ".",
             "Set each value (e.g. 100nF, 10k) so the BOM can be ordered without guessing."))
+    placeholders.sort()
+    if placeholders:
+        shown = ", ".join(f"{ref} '{design.parts[ref].value}'" for ref in placeholders[:8])
+        findings.append(Finding(
+            "value.missing", Severity.WARNING,
+            f"{len(placeholders)} part{'s have' if len(placeholders) > 1 else ' has'} a placeholder value "
+            f"({', '.join(placeholders[:6])}" + (", …)" if len(placeholders) > 6 else ")"),
+            tuple(placeholders), (),
+            f"Value is an unfilled template or TBD: {shown}" + (" …" if len(placeholders) > 8 else "") + ".",
+            "Replace each placeholder with the real part number or value before ordering."))
     if order_only:
         refs = sorted(order_only)
         shown = ", ".join(f"{ref} '{design.parts[ref].value}' (only {order_only[ref]})" for ref in refs[:8])
@@ -1369,29 +1972,81 @@ def _routed_pairs(snapshot: DesignSnapshot) -> list:
     adapter = _adapter_nets(snapshot, found.pairs)
     return [(p, n, routing[p], routing[n], found.interfaces.get(p) or found.interfaces.get(n))
             for p, n in found.pairs if routing[p].length_mm > 0 and routing[n].length_mm > 0
-            and p not in adapter and not _full_speed_usb(snapshot, p, n)]
+            and p not in adapter and not _CRYSTAL.search(net_label(p)) and not _full_speed_usb(snapshot, p, n)]
 
 
 # USB devices whose built-in USB is full-speed only (12 Mbit/s, edges of several ns): a few mm or
 # an extra via between D+ and D- is far below what that link notices, so pair checks skip them.
 _FULL_SPEED_USB = re.compile(
     r"ESP32-?(?:S2|S3|C3|C5|C6|H2)|RP2040|RP2350|ATMEGA\d+U\d|AT90USB|ATSAMD|SAMD\d\d|STM32(?:F[0-4]|[GLCU]\d)|"
-    r"CH34[0-9]|CH9102|CH55\d|CH32V|CP21\d\d|PCM29\d\d|FT23[012][RXQ]|MCP2221|PIC1[68]F\d*K?5\d|GD32F")
+    r"CH34[0-9]|CH9102|CH55\d|CH32V|CP21\d\d|PCM29\d\d|FT23[012][RXQ]|MCP2221|PIC1[68]F\d*K?5\d|GD32F|"
+    r"NRF5[23]|STM32(?:WB|H5)|MCP22\d\d|CY7C652|FT20[01]X|TPS2575\d|ATXMEGA\d+A\dU|LPC11U|EFM8UB|ATSAML2|"
+    r"PIC32M[XM]|MAX3421|CH9329|CH9350|AT32F4|MK20D|MKL2[67]")
+
+
+_DATA_LINE = r"D[+-]$|(?<![A-Z])(?:U?D[PMN]|D_?[PN])(?![A-Z])"
+_USB_LINE = re.compile(r"USB|" + _DATA_LINE)
+# USB 2.0 switches and analog muxes used as one (the common and every selected side are the same link).
+_USB_SWITCH = re.compile(r"TS3USB|TS5USB|FSUSB|PI3USB|NX3DV|MAX490[67]|HD3SS|(?:74\w*|CD|HEF)4053")
+_SWITCH_DATA_PIN = re.compile(r"(?:HS)?\d?D\d?[+\-]")   # D+, D1+, 1D-, HSD2+ (pin names may end in _<number>)
+_USB_SOCKET = re.compile(r"MICRO-?B|MINI-?B|TYPE-?C|USB[-_ ]?(?:[ABC]|MICRO|MINI)(?![A-Z0-9])|RECEPTACLE", re.IGNORECASE)
 
 
 def _full_speed_usb(snapshot: DesignSnapshot, p: str, n: str) -> bool:
-    """The pair reaches ICs, and every IC on it is a full-speed-only USB device (connectors,
-    ESD parts and series resistors of up to 100 Ω in between do not count)."""
+    """The pair reaches ICs, and every IC on it is a full-speed-only USB device. The signal is
+    followed through series resistors of up to 100 Ω, common-mode chokes and ESD arrays (by name,
+    or any grounded U part of at most 6 pins and 4 signal nets): those are not the chip at the end.
+    Only USB lines qualify: named USB/D+/D-/DP/DM, reaching a USB connector, or on a pin named like one."""
     nets = {p, n}
-    for comp in snapshot.components:
-        ends = two_terminal_nets(comp)
-        ohms = parse_resistance(comp.value) if comp.reference.upper().startswith("R") else None
-        if ends and ohms is not None and ohms <= 100 and set(ends) & {p, n}:
-            nets |= set(ends)
-    chips = [comp for comp in snapshot.components if comp.reference.upper().startswith(("U", "IC"))
-             and any(pin.net in nets for pin in comp.pins)]
-    chips = [comp for comp in chips if not _PROTECTION_VALUE.search(f"{comp.value} {comp.footprint}".upper())]
-    return bool(chips) and all(_FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper()) for comp in chips)
+    if not (any(_USB_LINE.search(net.rsplit("/", 1)[-1].upper()) for net in nets) or any(
+            (part_kind(comp) == "connector" and "USB" in f"{comp.value} {comp.footprint}".upper() and comp.nets & nets)
+            or any(pin.net in nets and _USB_PIN.search(pin.name) for pin in comp.pins)   # /GPIO20 on a USB_D+ pin
+            for comp in snapshot.components)):
+        return False
+    passed: set[str] = set()
+    for _ in range(4):  # connector -> ESD -> choke -> switch -> resistor -> chip at most
+        for comp in snapshot.components:
+            if comp.reference in passed or not comp.nets & nets:
+                continue
+            ends = two_terminal_nets(comp)
+            ohms = parse_resistance(comp.value) if comp.reference.upper().startswith("R") else None
+            signals = {net for net in comp.nets if not (is_ground(net) or is_supply_name(net))}
+            if ends and ohms is not None and ohms <= 100:
+                nets |= set(ends)
+            elif _USB_SWITCH.search(f"{comp.value} {mpn_of(comp) or ''}".upper()):
+                # Through a USB switch/mux to every chip it selects; only its D+/D- channels, not a spare
+                # channel the board reuses for something else, nor the select line (USB_SWAP).
+                nets |= {pin.net for pin in comp.pins if pin.net in signals and (
+                    re.search(_DATA_LINE, net_label(pin.net)) or _SWITCH_DATA_PIN.match(pin.name.upper()))}
+            elif (_PROTECTION_VALUE.search(f"{comp.value} {comp.footprint}".upper()) or _PAIR_ESD.search(comp.value)
+                  or part_kind(comp) in {"inductor", "ferrite"}
+                  or (comp.reference.upper().startswith("U") and len(terminals(comp)) <= 6 and len(signals) <= 4
+                      and not _USB_SOCKET.search(f"{comp.value} {comp.footprint.split(':')[-1]}")
+                      and any(is_ground(net) for net in comp.nets))):
+                nets |= signals
+            else:
+                continue
+            passed.add(comp.reference)
+    # The chips at the end, by kind: a connector named USB1 is not one; a module named ESP32-S3-1 is.
+    # A charger or PD controller on the same lines only reads their DC levels (BC1.2): not the data end.
+    # A USB socket with a U reference is not one either; an STM32 with an unusual reference still is.
+    chips = [comp for comp in snapshot.components if comp.reference not in passed and any(pin.net in nets for pin in comp.pins)
+             and (part_kind(comp) in {"ic", "module"} or _FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper())
+                  or _stm32_fs_pins(comp, nets))
+             and not _ADAPTER_IC.search(f"{comp.value} {mpn_of(comp) or ''}")
+             and not _USB_SOCKET.search(f"{comp.value} {comp.footprint.split(':')[-1]}")]
+    return bool(chips) and all(_FULL_SPEED_USB.search(f"{comp.value} {mpn_of(comp) or ''}".upper())
+                               or _stm32_fs_pins(comp, nets) for comp in chips)
+
+
+def _stm32_fs_pins(comp: Component, nets: set[str]) -> bool:
+    """An STM32 whose pins on the pair are PA11/PA12: the built-in full-speed USB PHY on every STM32
+    (high speed needs an external ULPI PHY, which is its own chip on the pair). On an STM32H7 (not the
+    H7R/H7S) PB14/PB15 too: OTG_HS there has only the embedded full-speed PHY."""
+    value = comp.value.upper()
+    ok = {"PA11", "PA12"} | ({"PB14", "PB15"} if re.search(r"STM32H7(?![RS])", value) else set())
+    pins = [pin for pin in comp.pins if pin.net in nets]
+    return "STM32" in value and bool(pins) and all(set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & ok for pin in pins)
 
 
 def _vias(count: int) -> str:
@@ -1432,6 +2087,9 @@ def check_pair_vias(snapshot: DesignSnapshot) -> list[Finding]:
     for p, n, a, b, guess in _routed_pairs(snapshot):
         if abs(a.vias - b.vias) < PAIR_VIA_DIFF and a.layers == b.layers:
             continue
+        # Ethernet line pairs run at 125 MBd (8 ns symbols) through magnetics: a via's ~10 ps never matters.
+        if guess == "ethernet":
+            continue
         findings.append(Finding(
             "hs.pair.vias", Severity.WARNING,
             f"Pair {p} / {n}: the two lines change layers differently", (), (p, n),
@@ -1452,8 +2110,6 @@ def check_pair_vias(snapshot: DesignSnapshot) -> list[Finding]:
 # A stretch of fast route this long with no reference fill under it is reported. Shorter breaks
 # (a pour cut around pads and vias near a chip) were judged harmless in every bench ruling (2026-11-05).
 GAP_MM = 8.0
-# Full-speed USB (12 Mbit/s, several-ns edges) is reported only over a longer unreferenced stretch.
-FULL_SPEED_GAP_MM = 15.0
 #                          (issue #62's rule of thumb, not measured)
 GAP_STEP_MM = 0.5        # sample spacing along a track for the fill check
 VIA_HOLE_MM = 0.5        # samples this close to one of the net's own vias sit in its antipad: skipped
@@ -1464,6 +2120,10 @@ STITCH_CAP_MM = 5.0      # a capacitor between two different reference nets this
 VIA_TOUCH_MM = 0.25      # a track end this close to a via centre is connected to it
 _CRYSTAL = re.compile(r"XTAL|XIN|XOUT|OSC|HSE|LSE|32K|RTC")
 _ANTENNA = re.compile(r"ANTENNA|(?<![A-Z])ANT(?![A-Z])|PCB[_ ]?LOOP", re.IGNORECASE)
+# NFC tags/readers drive a 13.56 MHz loop drawn in copper between two pins (LA/LB, AC0/AC1, ANT1/ANT2):
+# that net is the antenna itself, and a plane under it would detune it.
+_NFC = re.compile(r"NT3H|NTAG|PN5\d\d|PN7\d{3}|ST25|MFRC|CLRC|RC522|TRF79|M24LR|RF430|NFC", re.IGNORECASE)
+_NFC_COIL_PIN = re.compile(r"(?:L[AB]|AC\d|ANT\w*|COIL\w*)(?:_\d+)?", re.IGNORECASE)
 _SERIES = {"resistor", "capacitor", "inductor", "ferrite"}
 _STALE_FILL = ("Planes are judged from the zone fills saved in the board; if zones changed since the "
                "last fill, refill them in KiCad (Edit > Fill All Zones) and re-run.")
@@ -1485,9 +2145,21 @@ def _through_series(snapshot: DesignSnapshot, nets: set[str]) -> set[str]:
 
 def _usb_pin_nets(snapshot: DesignSnapshot) -> set[str]:
     """Nets on a pin named like a USB data line (D+, D-, USB_DP ...) and those behind its series parts,
-    whatever the net is called (/GPIO19, /U5_IO2): the pin names say what a net named after an MCU pin is."""
-    return _through_series(snapshot, {pin.net for comp in snapshot.components for pin in comp.pins
-                                      if _USB_PIN.search(pin.name) and not is_ground(pin.net) and not is_supply_name(pin.net)})
+    whatever the net is called (/GPIO19, /U5_IO2): the pin names say what a net named after an MCU pin is.
+    A group the designer named otherwise (KBD_CLK on a USB-A socket used for PS/2, L_LINK_A on a USB-C
+    socket used for RS-485) is not USB."""
+    found: set[str] = set()
+    for seed in {pin.net for comp in snapshot.components for pin in comp.pins
+                 if _USB_PIN.search(pin.name) and not is_ground(pin.net) and not is_supply_name(pin.net)}:
+        group = _through_series(snapshot, {seed})
+        if not any(net_label(net) and not _USB_OR_PIN_NAME.search(net_label(net)) for net in group):
+            found |= group
+    return found
+
+
+# Net labels that may sit on a USB data line: USB/D+/D-/DP/DM words, or a name taken from an MCU pin.
+_USB_OR_PIN_NAME = re.compile(r"USB|D[+\-]|(?<![A-Z])U?D[PMN](?![A-Z])|D_?[PN](?![A-Z])|GPIO|(?<![A-Z])IO\d|"
+                              r"(?<![A-Z])P[A-Z]?\d|(?:^|_)U\d+_")
 
 
 # A net named CLK is a fast clock only with a source behind it: a crystal/oscillator part on the net, or
@@ -1525,9 +2197,27 @@ def _fast_nets(snapshot: DesignSnapshot) -> dict[str, str]:
     nets = ({net: "USB data" for net in _usb_pin_nets(snapshot)}
             | {net: "differential pair" for pair in found.pairs for net in pair} | guesses)
     return {net: guess for net, guess in nets.items() if not _CRYSTAL.search(net_label(net)) and net not in adapter
-            and not _CHIP_SELECT.search(net_label(net))}
+            and not is_ground(net) and not is_supply_name(net)
+            and not _CHIP_SELECT.search(net_label(net)) and not _SLOW_LINE.search(net_label(net))
+            and not (guess == "sdio/sd" and _undriven(snapshot, net))}
 
 
+def _undriven(snapshot: DesignSnapshot, net: str) -> bool:
+    """No chip on the net, directly or through series parts: only a card socket, pull-up and ESD (SD_DAT1/DAT2
+    of a card run in SPI or 1-bit mode). Nothing switches it, so it is static. Needs the parts: a bare board says no."""
+    nets = {net}
+    for comp in snapshot.components:   # one hop through a series resistor (22-100 Ω); a pull-up is kΩ
+        ends = two_terminal_nets(comp)
+        ohms = parse_resistance(comp.value) if ends and net in ends and part_kind(comp) == "resistor" else None
+        if ohms is not None and ohms <= 1000:
+            nets |= set(ends)
+    parts = [comp for comp in snapshot.components if comp.nets & nets]
+    return bool(parts) and not any(part_kind(comp) in {"ic", "module"} and not _PAIR_ESD.search(f"{comp.value} {comp.footprint}")
+                                   for comp in parts)
+
+
+# USB-C configuration/sideband lines and Ethernet centre taps (common-mode termination) carry no fast data.
+_SLOW_LINE = re.compile(r"(?<![A-Z])(?:USB_?)?CC\d?$|SBU\d?$|(?:^|_)CT(?:_|$)")
 # Chip selects toggle once per transfer, so their return path is not what limits a link.
 _CHIP_SELECT = re.compile(r"(?<![A-Z0-9])(?:N?CS\d?N?|N?SS|NSS|CE\d?)(?![A-Z0-9])")
 
@@ -1535,9 +2225,11 @@ _CHIP_SELECT = re.compile(r"(?<![A-Z0-9])(?:N?CS\d?N?|N?SS|NSS|CE\d?)(?![A-Z0-9]
 def _antenna_nets(snapshot: DesignSnapshot) -> set[str]:
     """Nets on an antenna's pins, and those joined to them through series resistors, capacitors and
     inductors (a matching network, an EMC filter). Antennas sit over a deliberate copper keep-out."""
-    return _through_series(snapshot, {net for comp in snapshot.components
-                                     if re.match(r"(AE|ANT)\d*$", comp.reference, re.IGNORECASE) or _ANTENNA.search(f"{comp.value} {comp.footprint}")
-                                     for net in comp.nets if not is_ground(net)})
+    loops = {pin.net for comp in snapshot.components if _NFC.search(f"{comp.value} {mpn_of(comp) or ''}")
+             for pin in comp.pins if pin.net and (_NFC_COIL_PIN.fullmatch(pin.name) or _ANTENNA.search(net_label(pin.net)))}
+    return _through_series(snapshot, loops | {net for comp in snapshot.components
+                                             if re.match(r"(AE|ANT)\d*$", comp.reference, re.IGNORECASE) or _ANTENNA.search(f"{comp.value} {comp.footprint}")
+                                             for net in comp.nets if not is_ground(net)})
 
 
 def _inside(points, polygon):
@@ -1552,8 +2244,8 @@ def _inside(points, polygon):
     return cross.sum(1) % 2 == 1
 
 
-def _gaps(seg, polygons, holes) -> list[tuple[float, tuple[float, float]]]:
-    """(length, start) of each stretch of ``seg`` longer than GAP_MM with no fill polygon under it.
+def _gaps(seg, polygons, holes, min_mm: float = GAP_MM) -> list[tuple[float, tuple[float, float]]]:
+    """(length, start) of each stretch of ``seg`` longer than min_mm with no fill polygon under it.
 
     ponytail: per segment and along the chord for arcs, so a gap that starts on one track and
     ends on the next is two stretches; chain segments if that misses real crossings."""
@@ -1576,7 +2268,7 @@ def _gaps(seg, polygons, holes) -> list[tuple[float, tuple[float, float]]]:
             start = start if run else tuple(float(v) for v in pts[i])
             run += 1
             continue
-        if run * step > GAP_MM:
+        if run * step > min_mm:
             stretches.append((run * step, start))
         run = 0
     return stretches
@@ -1592,9 +2284,12 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
     copper = snapshot.copper
     if copper is None or not copper.models:
         return []
+    if any(is_ground(net) or is_supply_name(net) for net in copper.unfilled_nets):
+        return []  # a ground/supply zone was saved unfilled: where the planes reach is unknown
     antennas = _antenna_nets(snapshot)
-    nets = {net: guess for net, guess in _fast_nets(snapshot).items() if net not in antennas}
-    full_speed = {net for net in nets if _full_speed_usb(snapshot, net, net)}
+    # Full-speed USB (12 Mbit/s, several-ns edges) works without a plane under it: not reported.
+    nets = {net: guess for net, guess in _fast_nets(snapshot).items()
+            if net not in antennas and not _full_speed_usb(snapshot, net, net)}
     fills: dict[str, list] = defaultdict(list)
     for zone in copper.zones:
         if is_ground(zone.net) or is_supply_name(zone.net):
@@ -1606,6 +2301,7 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
     lengths: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     gaps: dict[str, list] = defaultdict(list)
     for seg in copper.segments:
+        tick()
         model = copper.models.get(seg.layer)
         if seg.net not in nets or model is None or seg.layer in copper.planes:
             continue
@@ -1618,16 +2314,19 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
             refs = _references(copper, seg.layer)
         polygons = [polygon for ref in refs for polygon in fills.get(ref, ())]
         for length, start in _gaps(seg, polygons, holes[seg.net]) if polygons else ():
-            if seg.net not in full_speed or length > FULL_SPEED_GAP_MM:
-                gaps[seg.net].append((seg.layer, refs, length, start))
+            gaps[seg.net].append((seg.layer, refs, length, start))
     findings = []
-    for net, rows in sorted(gaps.items()):
-        total = sum(row[2] for row in rows)
+    units = _pair_units(copper)
+    for group in sorted({units.get(net, (net,)) for net in gaps}):
+        here = [net for net in group if net in gaps]
+        rows = [row for net in here for row in gaps[net]]
+        total = max(sum(row[2] for row in gaps[net]) for net in here)
         layer, refs, longest, (x, y) = max(rows, key=lambda row: row[2])
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
-            f"{net_label(net) or net} ({nets[net]}) runs {total:.1f} mm with no reference fill under it",
-            nets=(net,),
+            f"{_label(here)} ({nets[here[0]]}) {'run' if len(here) > 1 else 'runs'} {total:.1f} mm with no "
+            f"reference fill under {'them' if len(here) > 1 else 'it'}",
+            nets=tuple(here),
             evidence=f"{len(rows)} stretch{'es' if len(rows) > 1 else ''} longer than {GAP_MM:g} mm "
                      f"{'have' if len(rows) > 1 else 'has'} no ground/supply fill on "
                      f"{', '.join(sorted(refs, key=copper.layers.index))} under it; the longest, "
@@ -1636,14 +2335,15 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
                      "rate is not known.",
             fix="Extend the ground pour under the whole route, or move the line over solid copper. If it "
                 "must cross a split between two planes, add a stitching capacitor across it next to the line."))
-    for net, layers in sorted(lengths.items()):
-        if net in full_speed and sum(layers.values()) <= FULL_SPEED_GAP_MM:
-            continue
-        shown = ", ".join(f"{layer} {length:.1f} mm" for layer, length in sorted(layers.items()))
+    for group in sorted({units.get(net, (net,)) for net in lengths}):
+        here = [net for net in group if net in lengths]
+        shown = "; ".join(f"{net_label(net) or net}: " + ", ".join(f"{layer} {length:.1f} mm" for layer, length
+                                                                    in sorted(lengths[net].items())) for net in here)
         findings.append(Finding(
             "hs.return.no_plane", Severity.WARNING,
-            f"{net_label(net) or net} ({nets[net]}) has no reference plane under it",
-            nets=(net,),
+            f"{_label(here)} ({nets[here[0]]}) {'have' if len(here) > 1 else 'has'} no reference plane under "
+            f"{'them' if len(here) > 1 else 'it'}",
+            nets=tuple(here),
             evidence=f"Routed on {shown}. No layer of this board was judged a solid ground/supply plane "
                      "(an inner power layer, or a ground/supply fill covering half the board), so the "
                      f"return current has no defined path. {_STALE_FILL} Estimate from net names; "
@@ -1651,6 +2351,17 @@ def check_return_plane(snapshot: DesignSnapshot) -> list[Finding]:
             fix="Give the line a solid ground reference: a ground pour on the adjacent layer under its "
                 "whole route (on a 2-layer board, the other side), or move it next to a plane layer."))
     return findings
+
+
+def _pair_units(copper) -> dict[str, tuple[str, ...]]:
+    """net -> (positive, negative) for both lines of each likely differential pair: reported as one finding."""
+    from .copper import find_high_speed   # copper imports this module
+    pairs = find_high_speed({seg.net for seg in copper.segments if seg.net}, copper.net_classes).pairs
+    return {net: tuple(pair) for pair in pairs for net in pair}
+
+
+def _label(nets) -> str:
+    return " / ".join(net_label(net) or net for net in nets)
 
 
 def _references(copper, layer: str) -> frozenset[str]:
@@ -1694,8 +2405,14 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     copper = snapshot.copper
     if copper is None or not copper.planes:
         return []
-    # Full-speed USB (12 Mbit/s) does not notice a return via a few mm further away.
-    nets = {net: guess for net, guess in _fast_nets(snapshot).items() if not _full_speed_usb(snapshot, net, net)}
+    # Only lines whose edges are fast enough for a via's return detour to matter: differential pairs (USB high
+    # speed, HDMI, PCIe, MIPI ...) and RF. Not full-speed USB (12 Mbit/s), Ethernet line pairs (125 MBd behind
+    # magnetics), SD/QSPI buses or single-ended clocks: nanosecond edges do not notice a few mm of detour.
+    from .copper import find_high_speed   # copper imports this module
+    paired = {net for pair in find_high_speed({seg.net for seg in copper.segments if seg.net},
+                                              copper.net_classes).pairs for net in pair}
+    nets = {net: guess for net, guess in _fast_nets(snapshot).items()
+            if (net in paired or guess == "rf") and guess != "ethernet" and not _full_speed_usb(snapshot, net, net)}
     ends: dict[str, list] = defaultdict(list)
     for seg in copper.segments:
         if seg.net in nets:
@@ -1706,9 +2423,12 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
     positioned = any(points for _, points in caps)
     cache: dict = {}
     findings = []
+    places: dict[tuple[tuple[str, ...], str, str], list] = defaultdict(list)   # one finding per pair (or net) and kind
+    units = _pair_units(copper)
     for via in copper.vias:
         if via.net not in nets:
             continue
+        tick()
         layers = {layer for point, layer in ends[via.net]
                   if layer in via.layers and dist(point, via.position) <= VIA_TOUCH_MM}
         refs = [_references(copper, layer) for layer in layers]
@@ -1717,21 +2437,15 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         planes = sorted(frozenset.union(*refs), key=copper.layers.index)
         plane_nets = {net for net in (_fill_net(copper, plane, via.position, cache) for plane in planes) if net}
         at = f"{via.position[0]:.2f}, {via.position[1]:.2f} mm"
-        hops = " to ".join(sorted(layers, key=copper.layers.index))
         label = net_label(via.net) or via.net
+        hops = " to ".join(sorted(layers, key=copper.layers.index))
         if len(plane_nets) > 1:
             if not positioned or any(pair <= plane_nets and any(dist(p, via.position) <= STITCH_CAP_MM
                                                                 for p in points) for pair, points in caps):
                 continue
             shown = " and ".join(sorted(plane_nets))
-            findings.append(Finding(
-                "hs.return.via", Severity.WARNING, f"{label} changes reference from {shown} at {at}",
-                nets=(via.net,),
-                evidence=f"Via {hops}: the layers reference {', '.join(planes)} ({shown}). A ground via "
-                         f"cannot carry the return between different nets, and no capacitor between {shown} "
-                         f"is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} Estimate; the data rate is not known.",
-                fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to the via, or keep the "
-                    "line on layers that reference the same plane."))
+            places[(units.get(via.net, (via.net,)), "split", shown)].append(
+                (at, f"{label} via {hops} at {at}: the layers reference {', '.join(planes)} ({shown})", via.net))
             continue
         near = [other for other in copper.vias if other is not via and set(planes) <= set(other.layers)
                 and (other.net in plane_nets if plane_nets else is_ground(other.net))
@@ -1739,14 +2453,33 @@ def check_return_vias(snapshot: DesignSnapshot) -> list[Finding]:
         if near:
             continue
         shown = next(iter(plane_nets)) if plane_nets else "ground"
-        findings.append(Finding(
-            "hs.return.via", Severity.WARNING, f"{label} changes layers with no {shown} via nearby at {at}",
-            nets=(via.net,),
-            evidence=f"Via {hops}: the signal moves from a layer referenced to {planes[0]} to one referenced "
-                     f"to {planes[-1]}, and no {shown} via joining those planes is within {RETURN_VIA_MM:g} mm, "
-                     f"so the return current detours to the nearest one. {_STALE_FILL} "
-                     "Estimate; the data rate is not known.",
-            fix=f"Place a {shown} via right next to the signal via (one per via, or one shared by a pair)."))
+        places[(units.get(via.net, (via.net,)), "via", shown)].append(
+            (at, f"{label} via {hops} at {at}: from a layer referenced to {planes[0]} to one referenced to "
+                 f"{planes[-1]}", via.net))
+    for (group, kind, shown), rows in places.items():
+        here = tuple(net for net in group if any(row[2] == net for row in rows))
+        label, net = _label(here), here
+        where = rows[0][0] if len(rows) == 1 else f"{len(rows)} places"
+        listed = "; ".join(text for _, text, _ in rows[:4]) + ("; ..." if len(rows) > 4 else "")
+        if kind == "split":
+            findings.append(Finding(
+                "hs.return.via", Severity.WARNING,
+                f"{label} {'change' if len(here) > 1 else 'changes'} reference from {shown} at {where}",
+                nets=net,
+                evidence=f"{listed}. A ground via cannot carry the return between different "
+                         f"nets, and no capacitor between {shown} is within {STITCH_CAP_MM:g} mm. {_STALE_FILL} "
+                         "Estimate; the data rate is not known.",
+                fix=f"Add a stitching capacitor (e.g. 100 nF) between {shown} next to each via, or keep the "
+                    "line on layers that reference the same plane."))
+        else:
+            findings.append(Finding(
+                "hs.return.via", Severity.WARNING,
+                f"{label} {'change' if len(here) > 1 else 'changes'} layers with no {shown} via nearby at {where}",
+                nets=net,
+                evidence=f"{listed}. No {shown} via joining those planes is within "
+                         f"{RETURN_VIA_MM:g} mm, so the return current detours to the nearest one. {_STALE_FILL} "
+                         "Estimate; the data rate is not known.",
+                fix=f"Place a {shown} via right next to each signal via (one per via, or one shared by a pair)."))
     return findings
 
 
@@ -1779,16 +2512,47 @@ RULES: dict[str, Check] = {
     "power.reg_out_cap_missing": _sibling("rules_power", "check_reg_out_cap_missing"),
     "power.bootstrap_cap_missing": _sibling("rules_power", "check_bootstrap_cap_missing"),
     "power.exposed_pad_floating": _sibling("rules_power", "check_exposed_pad_floating"),
+    "rtc.vbat_unconnected": _sibling("rules_power", "check_rtc_vbat_unconnected"),
     "polarity.reversed": lambda snapshot: rules_polarity.check_polarity_reversed(snapshot),
     "polarity.mosfet_topology": lambda snapshot: rules_polarity.check_mosfet_topology(snapshot),
     "power.mounting_hole_rail": lambda snapshot: rules_polarity.check_mounting_hole_rail(snapshot),
     "power.rail_voltage_mismatch": lambda snapshot: rules_polarity.check_rail_voltage_mismatch(snapshot),
     "crystal.load_caps_missing": _signal("check_crystal_load_caps"),
+    "crystal.load_caps_value": _signal("check_crystal_load_caps_value"),
     "usb.dp_dn_swapped": _signal("check_usb_dp_dn_swapped"),
+    "bus.polarity_swapped": _signal("check_bus_polarity_swapped"),
     "net.output_contention": _signal("check_output_contention"),
+    "uart.tx_to_tx": _signal("check_uart_tx_to_tx"),
     "power.divider_voltage": _sibling("rules_tables", "check_divider_voltage"),
     "mcu.strap_pins": _sibling("rules_tables", "check_strap_pins"),
     "power.ldo_dropout": _sibling("rules_tables", "check_ldo_dropout"),
+    "protection.tvs_standoff": _sibling("rules_tables", "check_tvs_standoff"),
+    "part.mpn_value_mismatch": _sibling("rules_parts", "check_mpn_value_mismatch"),
+    "part.footprint_kind_mismatch": _sibling("rules_parts", "check_footprint_kind_mismatch"),
+    "part.polarized_symbol": _sibling("rules_parts", "check_polarized_symbol"),
+    "part.pinout_mismatch": _sibling("rules_parts", "check_pinout_mismatch"),
+    "part.diode_type_mismatch": _sibling("rules_parts", "check_diode_type_mismatch"),
+    "value.nonstandard": _sibling("rules_parts", "check_nonstandard_value"),
+    "cap.voltage_rating": _sibling("rules_ratings", "check_cap_voltage_rating"),
+    "resistor.power_rating": _sibling("rules_ratings", "check_resistor_power_rating"),
+    "usb.vbus_capacitance": _sibling("rules_ratings", "check_vbus_capacitance"),
+    "inductive.flyback_missing": _sibling("rules_ratings", "check_flyback_missing"),
+    "relay.coil_voltage": _sibling("rules_ratings", "check_relay_coil_voltage"),
+    "pin.power_unconnected": _sibling("rules_ratings", "check_power_unconnected"),
+    "power.rail_split": _sibling("rules_ratings", "check_rail_split"),
+    "usb.esd_missing": _sibling("rules_ratings", "check_usb_esd"),
+    "usb.shield_floating": _sibling("rules_ratings", "check_usb_shield"),
+    "cap.dc_bias": _sibling("rules_ratings", "check_cap_dc_bias"),
+    "mcu.backup_pin_source": _sibling("rules_circuit", "check_backup_pin_source"),
+    "mcu.aref_on_supply": _sibling("rules_circuit", "check_aref_on_supply"),
+    "connector.qwiic_pinout": _sibling("rules_ratings", "check_qwiic_pinout"),
+    "transistor.p_low_side": _sibling("rules_ratings", "check_p_low_side"),
+    "power.bypass_pin_cap": _sibling("rules_ratings", "check_bypass_pin_cap"),
+    "pin.reserved_to_ground": _sibling("rules_ratings", "check_reserved_pins"),
+    "led.current_high": _sibling("rules_circuit", "check_led_current_high"),
+    "logic.level_mismatch": _sibling("rules_circuit", "check_level_mismatch"),
+    "mosfet.gate_pulldown_missing": _sibling("rules_circuit", "check_gate_pulldown_missing"),
+    "i2c.address_conflict": _sibling("rules_circuit", "check_i2c_address_conflict"),
 }
 
 # Slower checks that need the routed copper (read_board(copper=True)); run on request via run_heavy.
@@ -1797,6 +2561,11 @@ HEAVY_RULES: dict[str, Check] = {
     "hs.pair.vias": check_pair_vias,
     "hs.return.no_plane": check_return_plane,
     "hs.return.via": check_return_vias,
+    "pcb.exposed_pad_open": _sibling("rules_copper", "check_exposed_pad_open"),
+    "pcb.mains_spacing": _sibling("rules_copper", "check_mains_spacing"),
+    "pcb.thermal_vias_missing": _sibling("rules_copper", "check_thermal_vias_missing"),
+    "pcb.inner_layers_empty": _sibling("rules_copper", "check_inner_layers_empty"),
+    "pcb.fast_net_on_plane": _sibling("rules_copper", "check_fast_net_on_plane"),
 }
 
 # Extra check providers: callables (snapshot) -> list[Finding], run after RULES.
@@ -1826,39 +2595,98 @@ INFO_RULES = frozenset({"decoupling.far", "decoupling.missing", "value.missing",
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
                         "fit.pitch", "fit.unverified"})
 
-# Measured below 50% precision on held-out boards (benchmark, 2026-10): shown as notes, not
-# warnings, until a later benchmark round proves them. Remove a rule here to restore its severity.
-BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
+# Below the 80% bar on held-out boards (2026-10 benchmark; again in the 2026-12 rounds, see
+# docs/benchmarks/beta-rules-2026-12.md): shown as notes, not warnings, until a held-out round proves them.
+# Remove a rule here to restore its severity. decoupling.missing left in 2026-12 (86% on 360 fresh boards, round
+# D); it stays Info through INFO_RULES.
+BETA_RULES = frozenset({"i2c.pullup.missing",
                         "net.single_pin", "pin.input_floating",
-                        # High-speed checks: not yet measured on unseen boards.
+                        # High-speed checks: measured 2026-12 on 1,055 held-out boards (blind rulings,
+                        # docs/benchmarks/heavy-rules-2026-12.md): no_plane 11/31, via 8/28, pair.vias 1/30,
+                        # pair.skew 1/4 real. After the false-alarm fixes, a fresh round of 1,018 boards: via 10/35,
+                        # no_plane 4/27, pair.vias 0/21, pair.skew 1/2. Mostly true but harmless: the board does not
+                        # say how fast a line runs.
                         "hs.pair.skew", "hs.pair.vias", "hs.return.no_plane", "hs.return.via",
-                        # Footprint-fit checks: starting tolerances, not yet measured.
+                        # Footprint-fit checks: same round, pad_count 1/9 and pin_order 0/4 real; pitch, layout and
+                        # mount_type gave no finding on the held-out boards (unmeasured). Fresh round: 1 pad_count and
+                        # 1 mount_type finding, neither real (EasyEDA refused most part lookups, so n is tiny).
                         "fit.pad_count", "fit.mount_type", "fit.layout", "fit.pitch", "fit.pin_order",
                         "fit.unverified",
+                        # PCB copper checks (2026-11): not yet measured on unseen boards.
+                        "pcb.exposed_pad_open", "pcb.mains_spacing", "pcb.thermal_vias_missing", "pcb.schematic_mismatch",
+                        "pcb.track_width", "pcb.inner_layers_empty",
+                        # Rail-name check (2026-11): not yet measured on unseen boards.
+                        "power.rail_split", "connector.qwiic_pinout", "transistor.p_low_side",
+                        "power.bypass_pin_cap", "protection.tvs_standoff",
+                        "value.dnp_not_marked", "part.pinout_mismatch",
                         # Contributor rule (b7f4360): 0/1 on holdout4, not yet measured further.
                         "connector.usbc_cc_missing",
+                        # USB port ESD (2026-12): keyed on 14 seen boards as other:usb-esd-missing, never acceptable.
+                        "usb.esd_missing", "mcu.backup_pin_source", "usb.shield_floating",
+                        "cap.dc_bias",
+                        # 2026-12-04: keyed on 3 seen boards as other:aref-tied-to-vcc, never acceptable.
+                        "mcu.aref_on_supply",
                         # Placement check: right about 3 in 10 times on boards whose reviewers judged
                         # placement (holdouts 3-5, 2026-11); the distance does not separate real from noise.
                         "decoupling.far"})
 
 # The light BETA rules: right 2 of 9 times on fresh boards, so they show as Info notes
 # that run_rules can leave out when asked (include_experimental=False). The heavy hs.*/fit.* rules are opt-in already and keep their note behaviour.
-EXPERIMENTAL_RULES = frozenset(rule for rule in BETA_RULES if not rule.startswith(("hs.", "fit.")))
+EXPERIMENTAL_RULES = frozenset(rule for rule in BETA_RULES if not rule.startswith(("hs.", "fit.", "pcb.")))
+
+
+# The heavy checks stop at this limit and say which ones did not finish (a check never hangs the window).
+HEAVY_TIME_LIMIT_S = 120.0
+
+
+class TimeLimit(Exception):
+    """The heavy checks ran past their time limit (raised by tick() inside long loops)."""
+
+
+_clock = threading.local()
+
+
+def tick() -> None:
+    """Called inside the long loops of heavy checks: raises TimeLimit once run_heavy's deadline has passed."""
+    end = getattr(_clock, "end", None)
+    if end is not None and time.monotonic() > end:
+        raise TimeLimit
+
+
+# Shown under the "Heavy checks" heading: every hs.*/fit.* rule is still experimental (BETA_RULES).
+HEAVY_NOTE = ("Experimental: these notes are often wrong or harmless. "
+              "Many are true but harmless, because the board does not say how fast each signal runs. "
+              "Treat them as places to look, not errors.")
 
 
 def experimental_note(count: int) -> str:
-    return f"{count} experimental note{'s' if count != 1 else ''} hidden (Setup → Hide experimental checks is on)"
+    return f"{count} beta note{'s' if count != 1 else ''} hidden (Setup → Hide beta checks is on)"
 
 
-def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check]) -> list[Finding]:
+def _run(checks: dict[str, Check], snapshot: DesignSnapshot, providers: Iterable[Check],
+         deadline: float | None = None) -> list[Finding]:
     findings: list[Finding] = []
+    stopped: list[str] = []
     for name, check in [*checks.items(), *((getattr(provider, "__name__", "extra"), provider)
                                            for provider in providers)]:
+        if deadline is not None and time.monotonic() > deadline:
+            stopped.append(name)
+            continue
         try:
             findings.extend(check(snapshot))
+        except TimeLimit:
+            stopped.append(name)
         except Exception as exc:  # a check bug must not block the rest of the audit
             findings.append(Finding("audit.check_failed", Severity.INFO,
                                     f"The {name} check could not run", evidence=str(exc) or type(exc).__name__))
+    if stopped:
+        findings.append(Finding(
+            "audit.time_limit", Severity.INFO,
+            f"Heavy checks stopped at the time limit; {len(stopped)} did not finish",
+            evidence=f"Not finished on this board: {', '.join(stopped)}. These report nothing this time; "
+                     "every other heavy result shown is complete. Nothing on the board was changed.",
+            fix="Run heavy checks again with fewer programs open. If they stop again, this board is larger "
+                "than these checks can cover in the time allowed."))
     return sort_findings([replace(item, severity=Severity.INFO) if item.rule in BETA_RULES or item.rule in INFO_RULES
                           else item
                           for item in findings])
@@ -1879,9 +2707,15 @@ def run_rules(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None
     return [item for item in found if item.rule not in EXPERIMENTAL_RULES]
 
 
-def run_heavy(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None) -> list[Finding]:
-    """The heavy checks (HEAVY_RULES) plus providers; no providers by default."""
-    return _run(HEAVY_RULES, snapshot, providers or ())
+def run_heavy(snapshot: DesignSnapshot, providers: Iterable[Check] | None = None,
+              time_limit_s: float | None = HEAVY_TIME_LIMIT_S) -> list[Finding]:
+    """The heavy checks (HEAVY_RULES) plus providers; no providers by default. Checks still running at
+    time_limit_s stop (see tick) and one audit.time_limit note names them; None means no limit."""
+    _clock.end = None if time_limit_s is None else time.monotonic() + time_limit_s
+    try:
+        return _run(HEAVY_RULES, snapshot, providers or (), _clock.end)
+    finally:
+        _clock.end = None
 
 
 def saving_total(findings: Iterable[Finding]) -> Decimal:

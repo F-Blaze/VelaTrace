@@ -20,7 +20,7 @@ except ImportError:
     QApplication = None
 
 from velatrace.audit import AuditStage
-from velatrace.audit_rules import EXPERIMENTAL_RULES
+from velatrace.audit_rules import BETA_RULES, EXPERIMENTAL_RULES
 from velatrace.flags import Function, Flag
 from velatrace.models import Component
 from velatrace.provider import ProviderError
@@ -207,7 +207,7 @@ class UiTests(unittest.TestCase):
         self.assertIn("pending rule", self.window.status.text())
         self.window.routing = None
 
-    def ready_route_preview(self):
+    def ready_route_preview(self, router=None):
         from velatrace.dsn import DsnInput, ExportTicket, file_digest
         from velatrace.routing import RoutingSession, RoutingStage, ValidationReport, plan_digest
         board = Path(self.temp.name) / "board.kicad_pcb"
@@ -216,7 +216,7 @@ class UiTests(unittest.TestCase):
         path.write_text("synthetic DSN")
         dsn = DsnInput(path, file_digest(path), ExportTicket.begin(board),
                        frozenset({"N"}), frozenset({"F.Cu", "B.Cu"}))
-        router, validator, writer = Mock(), Mock(), Mock()
+        router, validator, writer = router or Mock(), Mock(), Mock()
         validator.supports.return_value = True
         session = RoutingSession(self.window.constraints, router, validator)
         session.command("/autoroute")
@@ -252,10 +252,10 @@ class UiTests(unittest.TestCase):
         self.assertIn("Applied 1 copper", self.window.canvas.accessibleDescription())
         self.assertTrue(self.window.route_summary.isHidden())
 
-    def start_route(self, validate=None, snapshot="snapshot"):
+    def start_route(self, validate=None, snapshot="snapshot", router=None):
         """Click Generate; returns once the preview is shown, with DRC gated on `release`."""
         from velatrace.routing import ValidationReport, plan_digest
-        session, router, validator, writer = self.ready_route_preview()
+        session, router, validator, writer = self.ready_route_preview(router)
         router.route.return_value = """(session board (base_design board.dsn)
             (routes (resolution um 10) (network_out
             (net N (wire (path F.Cu 2500 10000 20000 30000 40000))))))"""
@@ -303,6 +303,25 @@ class UiTests(unittest.TestCase):
         self.assertIn("Preview only", summary)
         self.assertIn("Approve and apply copper", summary)
         self.assertRegex(summary, r"Routing \d+\.\ds; preview \d+\.\ds; DRC \d+\.\ds")
+
+    def test_every_router_choice_waits_for_drc_and_approve_before_writing(self):
+        from velatrace.freerouting import Freerouting
+        from velatrace.routing import RoutingStage
+        from velatrace.vela_router import VelaRouter
+        for kind in (VelaRouter, Freerouting):
+            with self.subTest(router=kind.__name__):
+                session, router, validator, writer, release = self.start_route(router=Mock(spec=kind))
+                router.route.assert_called_once()
+                writer.apply.assert_not_called()  # preview only
+                self.assertFalse(self.window.approve_button.isEnabled())
+                release.set()
+                self.wait_drc()
+                writer.apply.assert_not_called()  # DRC passed; still nothing until Approve
+                self.assertTrue(self.window.approve_button.isEnabled())
+                self.window.approve_button.click()
+                self.wait_idle()
+                writer.apply.assert_called_once()
+                self.assertEqual(session.stage, RoutingStage.APPROVED)
 
     def test_reject_or_reroute_during_drc_discards_the_stale_result(self):
         from velatrace.routing import RoutingStage
@@ -595,18 +614,23 @@ class UiTests(unittest.TestCase):
 
     def test_gate_experimental_note_and_setting(self):
         from PySide6.QtWidgets import QLabel
+        from velatrace.audit_rules import experimental_note
         from velatrace.ui import Settings, SettingsDialog
         texts = lambda: [item.text() for item in self.window.card_container.findChildren(QLabel)]
-        note = "experimental notes hidden (Setup → Hide experimental checks is on)"
+        note = "beta notes hidden (Setup → Hide beta checks is on)"
         self.assertEqual(self.window.hidden_experimental, 0)  # shown by default
-        self.assertFalse([text for text in texts() if "experimental notes hidden" in text])
-        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 2)
+        self.assertFalse([text for text in texts() if "beta notes hidden" in text])
+        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 1)  # decoupling.missing is stable
+        beta = [card for card in self.window.finding_cards if card.finding.rule in EXPERIMENTAL_RULES]
+        self.assertEqual(beta[0].beta.text(), "beta")  # tagged on the card
+        self.assertFalse([card for card in self.window.finding_cards
+                          if card.finding.rule not in BETA_RULES and hasattr(card, "beta")])
         self.window.settings.hide_experimental = True  # a re-check with the box ticked hides them
         self.window.findings = self.window.check_design(self.window.audit_snapshot)
         self.window.render_cards()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.assertEqual(self.window.hidden_experimental, 2)
-        self.assertIn(f"2 {note}", texts())
+        self.assertEqual(self.window.hidden_experimental, 1)
+        self.assertIn(experimental_note(1), texts())
         self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 0)
         # Default off, saved, restored, and offered as a checkbox in Setup.
         self.assertFalse(Settings().hide_experimental)
@@ -621,7 +645,7 @@ class UiTests(unittest.TestCase):
         self.assertFalse(loaded.hide_experimental)
         dialog = SettingsDialog(Settings(), self.window)
         self.assertFalse(dialog.experimental.isChecked())
-        self.assertEqual(dialog.experimental.text(), "Hide experimental checks")
+        self.assertEqual(dialog.experimental.text(), "Hide beta checks")
         dialog.experimental.setChecked(True)
         self.assertTrue(dialog.value().hide_experimental)
 
@@ -713,8 +737,71 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertEqual(self.dialogs, [])
         self.assertEqual(len(checked), 1)
         self.assertTrue(window.ready)
-        self.assertNotIn("jar", vars(window.settings))
-        self.assertNotIn("java", vars(window.settings))
+        self.assertEqual(window.settings.router, "vela")  # the default; Java is never started
+        self.assertEqual(window.router_key, "vela")
+
+    def freerouting_paths(self):
+        import sys
+        jar = self.config / "freerouting-2.1.0.jar"
+        jar.write_bytes(b"not the pinned jar")
+        return str(jar), sys.executable  # any absolute native executable passes the cheap check
+
+    def test_router_choice_is_remembered_and_falls_back_when_it_cannot_start(self):
+        from velatrace import ui
+        from velatrace.freerouting import Freerouting
+        window = self.launch()
+        window.settings.freerouting_jar, window.settings.java = self.freerouting_paths()
+        with patch.object(Freerouting, "check_startup", lambda router: None):
+            window.select_router("freerouting")
+            self.settle(window)
+        self.assertIsInstance(window.router, Freerouting)
+        self.assertEqual(window.router_key, "freerouting")
+        saved = json.loads((self.config / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["router"], "freerouting")
+        # Next launch: the real check refuses the unpinned JAR; Vela-routing takes over, visibly.
+        window = self.launch()
+        self.assertEqual(window.settings.router, "freerouting")
+        self.assertIsInstance(window.router, ui.VelaRouter)
+        self.assertTrue(window.ready)
+        self.assertIn("Freerouting 2.1.0 unavailable", window.status.text())
+        self.assertIn("Using Vela-routing", window.status.text())
+        self.assertFalse(window.router_note.isHidden())
+        self.assertIn("Freerouting 2.1.0 unavailable", window.router_note.text())
+
+    def test_unavailable_routers_are_labelled_and_never_used(self):
+        from velatrace import ui
+        window = self.launch()
+        select = window.router_select
+        rows = {select.itemData(i): (select.itemText(i), select.itemData(i, ui.TAG)) for i in range(select.count())}
+        self.assertEqual(rows["vela"], ("Vela-routing · stable (default)", "stable"))
+        self.assertEqual(rows["freerouting"][1], "unavailable")  # no JAR configured
+        self.assertIn("experimental", rows["freerouting"][0])
+        self.assertEqual(rows["krt"][1], "unavailable")
+        for key, expected in (("krt", "benchmark fixtures"), ("freerouting", "Java 21")):
+            window.select_router(key)
+            self.settle(window)
+            self.assertIsInstance(window.router, ui.VelaRouter)
+            self.assertEqual(window.settings.router, "vela")
+            self.assertEqual(select.currentData(), "vela")
+            self.assertIn(expected, window.status.text())
+        self.assertFalse((self.config / "settings.json").exists() and
+                         json.loads((self.config / "settings.json").read_text(encoding="utf-8"))["router"] != "vela")
+
+    def test_setup_keeps_the_router_choice(self):
+        from velatrace.ui import SettingsDialog
+        window = self.launch()
+        window.settings.router = "freerouting"
+        dialog = SettingsDialog(window.settings, window)
+        self.assertEqual(dialog.value().router, "freerouting")
+        dialog.deleteLater()
+
+    def test_unknown_saved_router_loads_as_default(self):
+        from velatrace.ui import Settings
+        path = self.config / "settings.json"
+        path.write_text(json.dumps({"router": "mystery", "freerouting_jar": 5}), encoding="utf-8")
+        settings = Settings()
+        settings.load(path)
+        self.assertEqual((settings.router, settings.freerouting_jar), ("vela", ""))
 
     def test_audit_is_usable_and_routing_lock_is_explained_when_router_check_fails(self):
         from velatrace.errors import CapabilityError
@@ -839,11 +926,30 @@ class SetupUsabilityTests(unittest.TestCase):
             self.assertEqual(window.heavy_findings, found)
             self.assertLess(texts.index("Light checks"), texts.index("Heavy checks"))
             self.assertIn(expected, texts[texts.index("Heavy checks"):] + [card.finding.title for card in window.finding_cards])
+            self.assertEqual(any(text.startswith("Experimental:") for text in texts), bool(found))   # labelled, with the reason
         with patch.object(ui.KiCadReader, "connect", return_value=reader):
             window.load_design()
             self.settle(window)
         self.assertIsNone(window.heavy_findings)
         self.assertNotIn("Heavy checks", self.heading_texts(window))
+
+    def test_heavy_checks_say_so_when_kicad_does_not_send_the_copper(self):
+        from velatrace import ui
+        from velatrace.ipc import COPPER_UNREAD
+        window = self.launch()
+        _, reader = self.open_board_audit(window)
+        window.audit_snapshot = replace(window.audit_snapshot, path=None)
+        unread = replace(window.audit_snapshot, warnings=(f"{COPPER_UNREAD} Timed out",), copper=None)
+        connect = []
+        reader = SimpleNamespace(read_board=lambda copper=False: unread, version=(10, 0, 6))
+        with patch.object(ui.KiCadReader, "connect", side_effect=lambda **kw: connect.append(kw) or reader):
+            window.heavy_button.click()
+            self.settle(window)
+        self.assertEqual(connect, [{"timeout_ms": ui.COPPER_TIMEOUT_MS}])
+        note = [item for item in window.heavy_findings if item.rule == "audit.copper_unread"]
+        self.assertEqual(len(note), 1)
+        self.assertIn("Timed out", note[0].evidence)
+        self.assertIn("did not run", note[0].title)
 
     def lookup_board(self, window, *parts):
         """Audit a fake open board whose footprints have pad offsets (so they are lookup candidates)."""

@@ -15,7 +15,7 @@ python -m velatrace --demo
 
 Use `QT_QPA_PLATFORM=offscreen` on a headless host. Normal tests need no key or running editor. Native Freerouting and KiCad CLI tests skip unless explicitly configured; follow [testing.md](docs/testing.md) to run them. A skip is not a passed integration test. Never submit API keys, confidential boards, provider responses or private recovery backups as fixtures. Fixtures must be authored for this project or have an explicit compatible license and provenance.
 
-Alpha: install from a tagged release when available; cloning `main` is for testers. Development checkouts may be used for local review and synthetic tests. Do not recommend `main` or a feature branch to end users.
+Install from a tagged release when available; cloning `main` is for testers. Development checkouts may be used for local review and synthetic tests. Do not recommend `main` or a feature branch to end users.
 
 ## Changes and review
 
@@ -42,6 +42,6 @@ Tests should target observable behavior and meaningful failure cases. Include bu
 
 Follow the maintainer notes in [docs/internal](docs/internal/) (repository security setup and build status). Scan the entire reachable history and release contents for secrets, review dependency changes, verify package license/probe contents and complete live editor/provider acceptance. Only create a signed annotated release tag after all changes have been merged through reviewed PRs. Publish the signing identity through a trusted channel; never fabricate a tag, fingerprint or successful check. A failed or pending gate blocks release.
 
-The Plugin and Content Manager zip and the demo-board zip are built from committed files with `python scripts/build_pcm_zip.py --tag <tag> --pcm-version <version>` (standard library only; writes `dist/` including `metadata-repo.json` with the download URL, SHA-256 and sizes filled in; repeated builds are byte-identical). `pcm/metadata.json` is the source of the listing text. Put the zip's SHA-256 in the release notes.
+The Plugin and Content Manager zip and the demo-board zip are built from committed files with `python scripts/build_pcm_zip.py --tag <tag> --pcm-version <version>` (standard library only; writes `dist/` including `metadata-repo.json` with the download URL, SHA-256 and sizes filled in; repeated builds are byte-identical). `pcm/metadata.json` is the source of the listing text. Put the zip's SHA-256 in the release notes and upload `dist/SHA256SUMS` with the zips: VelaTrace's one-click **Update** checks the zip against it and refuses a release without it.
 
 Do not put security-sensitive details in public issues. Use GitHub's enabled private vulnerability reporting, as described in [SECURITY.md](SECURITY.md).

@@ -164,6 +164,172 @@ def test_floating_inputs_skip_trim_pins_esd_arrays_and_displays():
     assert [f.refs for f in rules(design(chip("OP07", "Package_SO:SOIC-8", "IN+")), "pin")] == [("U1",)]
 
 
+
+def test_floating_inputs_the_datasheet_allows_stay_quiet():
+    def chip(value, pin_name):
+        return part("U1", value, "Package_DFN_QFN:QFN-40", ("1", "+5V", "VCC", "power_in"),
+                    ("2", "GND", "GND", "power_in"), ("8", "unconnected-(U1-X-Pad8)", pin_name, "input"))
+    assert rules(design(chip("TPS70933DBVR", "EN")), "pin") == []  # internal 300 nA pull-up
+    assert rules(design(chip("DRV8316CT", "SLEW")), "pin") == []  # four-level pin, Hi-Z is a level
+    assert rules(design(chip("BQ76952PFB", "TS3")), "pin") == []
+    assert [f.refs for f in rules(design(chip("DRV8316CT", "nSLEEP")), "pin")] == [("U1",)]
+    assert [f.refs for f in rules(design(chip("TPS7A0233", "EN")), "pin")] == [("U1",)]
+
+
+def test_plugin_boards_are_modules_and_their_labels_are_documentation():
+    kit = part("U1", "ESP32-DevKitC-32E", "Custom:ESP32_DevKitC", ("1", "USB_5V", "5V", "power_in"),
+               ("2", "GND", "GND", "power_in"), ("3", "/TXD", "TX0", "bidirectional"),
+               ("4", "unconnected-(U1-EN-Pad4)", "EN", "input"))
+    assert rules(design(kit, cap()), "decoupling") == [] and rules(design(kit, cap()), "pin") == []
+    assert [f for f in rules(design(kit, cap()), "net.single_pin") if "U1" in f.refs] == []
+    pill = part("U2", "BluePill_STM32F103C8", "Custom:BluePill", ("1", "+3V3", "3V3", "power_out"),
+                ("2", "GND", "GND", "power_in"))
+    assert [f for f in rules(design(pill, cap()), "net.single_pin") if "U2" in f.refs] == []
+
+
+def test_switch_node_and_gate_drive_pins_are_not_supplies():
+    chip = part("U1", "TMC5160", "Package_QFP:TQFP-48", ("1", "+24V", "VS", "power_in"), ("2", "GND", "GND", "power_in"),
+                ("3", "/HA1", "HA1", "power_in"), ("4", "/SMPSLX", "VLXSMPS", "power_in"),
+                ("5", "/X", "X", "input"), ("6", "/Y", "Y", "input"))
+    gate = part("R1", "10", "Resistor_SMD:R_0402", ("1", "/HA1"), ("2", "/G1"))
+    coil = part("L1", "2.2uH", "Inductor_SMD:L_0805", ("1", "/SMPSLX"), ("2", "/VFB"))
+    found = rules(design(chip, gate, coil, cap(a="+24V")), "decoupling.missing")
+    assert [f.nets for f in found] == []
+
+
+def test_reset_pins_with_internal_pull_ups_may_float():
+    def chip(value, pin_name):
+        return part("U1", value, "Package_QFP:LQFP-48", ("1", "+3V3", "VDD", "power_in"),
+                    ("2", "GND", "VSS", "power_in"), ("7", "unconnected-(U1-X-Pad7)", pin_name, "input"))
+    assert rules(design(chip("STM32G030F6P6", "NRST")), "pin") == []
+    assert rules(design(chip("RP2040", "RUN")), "pin") == []
+
+
+def test_i2c_pullup_in_a_resistor_array_i2s_lines_and_tvs_parts():
+    mcu = part("U1", "MCU", "Package_QFP:LQFP-32", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
+               ("3", "/SDA", "PB7", "bidirectional"), ("4", "/SCL", "PB6", "bidirectional"),
+               ("5", "/I2S_SDA", "PA1", "bidirectional"))
+    sensor = part("U2", "BME280", "Package_LGA:LGA-8", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
+                  ("3", "/SDA", "SDI", "bidirectional"), ("4", "/SCL", "SCK", "input"))
+    array = part("R4", "2.2k", "Resistor_SMD:R_Cat16-4", ("1", "/SCL"), ("8", "+3V3"), ("2", "/SDA"), ("7", "+3V3"),
+                 ("3", "/X"), ("6", "+3V3"), ("4", "/Y"), ("5", "+3V3"))
+    assert rules(design(mcu, sensor, array, cap()), "i2c.pullup.missing") == []
+    assert {f.nets[0] for f in rules(design(mcu, sensor, cap()), "i2c.pullup.missing")} == {"/SDA", "/SCL"}
+    tvs = part("U9", "PESD3V3L2BT", "Package_TO_SOT_SMD:SOT-23", ("1", "/SDA"), ("2", "/SCL"), ("3", "GND"))
+    plug = part("J1", "Conn_01x04", "Connector_JST:JST_SH_SM04B", ("1", "/SDA"), ("2", "/SCL"), ("3", "GND"), ("4", "+3V3"))
+    assert rules(design(tvs, plug, cap()), "i2c.pullup.missing") == []
+
+
+
+def test_unfitted_or_off_board_parts_and_optional_pins_do_not_float():
+    def chip(value, pin_name, **kw):
+        c = part("U1", value, "Package_SO:SOIC-8", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                 ("3", "unconnected-(U1-X-Pad3)", pin_name, "input"), **kw)
+        return c
+    from dataclasses import replace
+    dnp = replace(chip("74HC14", "A"), dnp=True)
+    drawing = chip("74HC14", "A", fields={"exclude_from_board": "yes"})
+    assert rules(design(dnp), "pin") == [] and rules(design(drawing), "pin") == []
+    assert rules(design(chip("LM386N-1", "GAIN")), "pin") == [] and rules(design(chip("NE555P", "CV")), "pin") == []
+    assert [f.refs for f in rules(design(chip("74HC14", "A")), "pin")] == [("U1",)]
+
+
+def test_power_modules_unfitted_chips_and_unreadable_caps_are_not_judged():
+    from dataclasses import replace
+    from velatrace.audit_rules import part_kind
+    buck = part("U2", "LM2596_module", "Custom:BUCK_4PIN", ("1", "+12V", "IN+"), ("2", "GND", "IN-"),
+                ("3", "+5V", "OUT+"), ("4", "GND", "OUT-"))
+    opamp = part("U3", "LM321", "Package_TO_SOT_SMD:SOT-23-5", ("1", "/O", "OUT"), ("3", "/A", "IN+"), ("4", "/B", "IN-"),
+                 ("5", "+5V", "V+"), ("2", "GND", "V-"))
+    assert part_kind(buck) == "module" and part_kind(opamp) == "ic"
+    hlk = part("U4", "HLK-PM03", "Custom:HLK", ("1", "/L", "AC/L", "power_in"), ("2", "/N", "AC/N", "power_in"),
+               ("3", "GND", "-Vo", "power_out"), ("4", "+3V3", "+Vo", "power_out"))
+    assert [f for f in rules(design(hlk, cap(a="+3V3")), "decoupling.missing") if "/L" in f.nets] == []
+    mcu = part("U1", "STM32F405RGT6", "Package_QFP:LQFP-64", ("1", "+3V3", "VDD", "power_in"),
+               ("2", "GND", "VSS", "power_in"), ("13", "/VA", "VDDA", "power_in"), ("3", "/X", "PA0", "bidirectional"))
+    placeholder = part("C9", "C_1UF_0603", "Capacitor_SMD:C_0603", ("1", "/VA"), ("2", "GND"))
+    assert [f.title for f in rules(design(mcu, placeholder, cap()), "decoupling.missing") if "VDDA" in f.title] == []
+    chip = part("U5", "74HC14", "Package_SO:SOIC-14", ("14", "+5V", "VCC", "power_in"), ("7", "GND", "GND", "power_in"),
+                ("1", "/A", "A", "input"), ("2", "/Y", "Y", "output"))
+    feed = part("J1", "Conn_01x02", "Connector_PinHeader_2.54mm:PinHeader_1x02", ("1", "+5V"), ("2", "GND"))
+    assert rules(design(replace(chip, dnp=True), feed), "decoupling.missing") == []
+    assert [f.refs for f in rules(design(chip, feed), "decoupling.missing")] == [("U5",)]
+
+
+def test_shield_templates_header_supplies_relay_nc_and_drawings_are_not_dangling():
+    shield = part("J1", "Arduino_Power", "Connector_PinSocket_2.54mm:PinSocket_1x08", ("1", "/IOREF"), ("2", "/RESET"),
+                  ("3", "+3V3"), ("4", "+5V"), ("5", "GND"), ("6", "/VIN"))
+    load = part("U1", "MCU", "Package_QFP:LQFP-32", ("1", "+5V", "VDD", "power_in"), ("2", "GND", "GND", "power_in"))
+    relay = part("K1", "G5LE-1", "Relay_THT:Relay_SPDT_Omron-G5LE-1", ("1", "/COIL"), ("2", "GND"), ("3", "/COM"),
+                 ("4", "/K1_NC", "NC"), ("5", "/LAMP", "NO"))
+    drawing = part("U9", "PAM8403", "Package_SO:SOIC-16", ("1", "/INL", "INL", "input"), fields={"exclude_from_board": "yes"})
+    found = rules(design(shield, load, relay, drawing, cap(a="+5V")), "net.single_pin")
+    assert {f.nets[0] for f in found} == {"/COIL", "/COM", "/LAMP"}  # only the genuinely dangling relay nets
+    board_link = part("J6", "Conn_02x10_Odd_Even", "Connector_PinHeader_2.54mm:PinHeader_2x10_P2.54mm_Vertical",
+                      ("19", "+15V_IN"), ("20", "GND"))  # a plain header: its unused supply input is still reported
+    assert [f.nets for f in rules(design(board_link, load, cap(a="+5V")), "net.single_pin")] == [("+15V_IN",)]
+
+
+def test_breakouts_mistyped_bus_pins_and_caps_on_led_pads():
+    from velatrace.audit_rules import part_kind
+    oled = part("U2", "SSD1306", "spo2:SSD1306", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                ("3", "/SDA", "SDA"), ("4", "/SCL", "SCL"))
+    sonar = part("U3", "HC-SR04", "", ("1", "+5V", "VCC"), ("2", "/T", "TRIG"), ("3", "/E", "ECHO"), ("4", "GND", "GND"))
+    ldo = part("U4", "AMS1117-3.3", "MyLib:SOT223", ("1", "GND", "GND"), ("2", "+3V3", "VOUT"), ("3", "+5V", "VIN"))
+    chip = part("U5", "SSD1306", "Package_DFN_QFN:QFN-24", ("1", "+3V3", "VDD"), ("2", "GND", "VSS"),
+                ("3", "/SDA", "SDA"), ("4", "/SCL", "SCL"))
+    assert [part_kind(c) for c in (oled, sonar, ldo, chip)] == ["module", "module", "ic", "ic"]
+    assert part_kind(part("C12", "470n", "LED_SMD:LED_0603_1608Metric", ("1", "+3V3"), ("2", "GND"))) == "capacitor"
+    adc = part("IC1", "AD7747", "Package_SO:TSSOP-16", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"),
+               ("16", "/SDA", "SDA", "power_in"), ("15", "/SCL", "SCL", "input"))
+    pull = part("R9", "4.7k", "Resistor_SMD:R_0402", ("1", "/SDA"), ("2", "+3V3"))
+    assert [f.nets for f in rules(design(adc, pull, cap()), "decoupling.missing")] == []
+
+
+def test_more_inputs_the_datasheet_allows_open():
+    def chip(value, pin_name):
+        return part("U1", value, "Package_SO:SOIC-16", ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                    ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
+    for value, name in (("ULN2003A", "I5"), ("CP2102N-A02", "~{RSTb}"), ("ESP32-WROOM-32E", "SENSOR_VP"),
+                        ("RTL8201F", "TXD2"), ("BTS7960", "L_IS"), ("DRV8833PWPR", "BIN1"), ("BQ24074RGTR", "TMR"),
+                        ("ATmega328P-AU", "ADC6")):
+        assert rules(design(chip(value, name)), "pin") == [], value
+    assert [f.refs for f in rules(design(chip("ULN2003A", "COM")), "pin")] == [("U1",)]
+
+
+def test_morpho_and_launchpad_headers_are_templates():
+    morpho = part("J1", "CN10", "Footprints:morphoPinSocket_2x19", ("1", "+5V"), ("2", "VDDA"), ("3", "GND"))
+    tiva = part("TIVA13", "Conn_02x10_Top_Bottom", "Connector_PinSocket_2.54mm:PinSocket_2x10", ("11", "+VBUS"), ("2", "GND"))
+    load = part("U1", "MCU", "Package_QFP:LQFP-32", ("1", "+3V3", "VDD", "power_in"), ("2", "GND", "GND", "power_in"))
+    assert rules(design(morpho, tiva, load, cap()), "net.single_pin") == []
+    plain = part("J1", "Conn_01x04", "Connector_PinHeader_2.54mm:PinHeader_1x04", ("1", "+12V_IN"), ("2", "GND"))
+    assert [f.nets for f in rules(design(plain, load, cap()), "net.single_pin")] == [("+12V_IN",)]
+
+
+def test_port_pin_echo_and_mounting_hole_nets():
+    mcu = part("U1", "RP2040", "Package_DFN_QFN:QFN-56", ("1", "+3V3", "IOVDD", "power_in"), ("2", "GND", "GND", "power_in"),
+               ("40", "GPIO27_ADC1", "GPIO27_ADC1", "bidirectional"), ("41", "/WIRED", "GPIO28_ADC2", "bidirectional"))
+    hole = part("R9", "0R", "Resistor_SMD:R_0402", ("1", "/MountingHole_4"), ("2", "GND"))
+    found = rules(design(mcu, hole, cap()), "net.single_pin")
+    assert [f.nets for f in found] == [("/WIRED",)]  # a label that is not the pin's own name is still reported
+
+
+def test_nc_pins_ttl_parts_solder_jumpers_and_footprint_part_numbers():
+    def chip(value, pin_name, footprint="Package_SO:SOIC-16"):
+        return part("U1", value, footprint, ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                    ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
+    for value, name in (("HMC5883L", "NC"), ("MCP2515", "~{TX0RTS}"),
+                        ("SHT30-DIS", "~{RESET}"), ("SPX3819M5-L-3-3", "BYP")):
+        assert rules(design(chip(value, name)), "pin") == [], value
+    assert rules(design(chip("~", "CV", "555_Badge:ICM7555-PDIP")), "pin") == []
+    assert [f.refs for f in rules(design(chip("74LS573", "LE")), "pin")] == [("U1",)]  # TTL controls still checked
+    led = part("D2", "WS2812B", "LED_SMD:LED_WS2812B_PLCC4", ("1", "+5V", "VDD", "power_in"), ("3", "GND", "VSS", "power_in"),
+               ("4", "/DIN2", "DIN", "input"), ("2", "/DOUT2", "DOUT", "output"))
+    from dataclasses import replace
+    bridge = replace(part("JP4", "SolderJumper_2_Open", "Jumper:SolderJumper-2_P1.3mm_Open_Pad1.0x1.5mm",
+                          ("1", "/DIN2"), ("2", "/D1OUT")), dnp=True)
+    assert rules(design(led, bridge, cap(a="+5V")), "pin") == []
+
 # --- connector.power_unprotected --------------------------------------------------------
 
 def header(ref, *nets, value="Conn", footprint="Connector_PinHeader_2.54mm:PinHeader_1x04"):
@@ -339,3 +505,74 @@ def test_usbc_sideband_and_debug_or_flag_pins_may_stay_open():
     assert [f.refs for f in rules(design(chip("IN+")), "pin")] == [("U1",)]
     for name in ("SWCLK", "PA13-SWDIO", "DRDY", "INT1"):
         assert rules(design(chip(name)), "pin") == []
+
+
+# --- part facts (part_facts.PART_FACTS) -------------------------------------------------
+
+def test_part_facts_entries_cite_a_source_and_use_known_kinds():
+    from velatrace.part_facts import KINDS, PART_FACTS
+    for fact in PART_FACTS:
+        assert fact.kind in KINDS and fact.pins and len(fact.source) > 20, fact.part.pattern
+
+
+def _open_input_chip(value, pin_name, footprint="Package_SO:SOIC-16"):
+    return part("U1", value, footprint, ("1", "+5V", "VCC", "power_in"), ("2", "GND", "GND", "power_in"),
+                ("5", "unconnected-(U1-X-Pad5)", pin_name, "input"))
+
+
+@pytest.mark.parametrize("value,name", [
+    ("TPS5430DDAR", "ENA"), ("TPS5430DDAR", "EN"), ("ESP32-WROOM-32E", "I34"), ("TPS54331DR", "EN"), ("LM2596S-5.0", "ON/~{OFF}"), ("MP1584EN", "EN"),
+    ("ATmega328P-AU", "PC6/~{RESET}"), ("ATtiny85-20SU", "PB5/~{RESET}"), ("FT232RL", "OSCI"), ("FT232RL", "~{RESET}"),
+    ("CH340C", "XI"), ("DS3231M", "~{RST}"), ("A4988", "MS1"), ("DRV8825PWP", "~{ENBL}"), ("TB6612FNG", "PWMA"),
+    ("AM26LS33ACDR", "A2"), ("W5500", "PMODE0"), ("SC0914(13)", "RUN"),
+    ("AP22811", "FLG"), ("OPA462", "Status_Flag")])
+def test_inputs_the_part_facts_allow_open_stay_quiet(value, name):  # internal pull, open-ok, output, not bonded
+    assert rules(design(_open_input_chip(value, name)), "pin") == []
+
+
+@pytest.mark.parametrize("value,name", [
+    ("TB6612FNG", "STBY"),  # internal pull-down: open = standby, the driver never runs
+    ("LM2576T-5.0", "ON/~{OFF}"),  # 'must not be left open'
+    ("TPS54202H", "EN"),  # the H variant has an EN pull-down
+    ("MAX98357A", "SD_MODE"),  # open = shutdown
+    ("CH340G", "XI"),  # needs its crystal
+    ("FT232RL", "TXD_IN")])  # a pin the facts do not list
+def test_inputs_the_part_facts_do_not_cover_still_report(value, name):
+    assert [f.refs for f in rules(design(_open_input_chip(value, name)), "pin")] == [("U1",)]
+
+
+def test_single_pin_label_on_a_pin_the_part_facts_allow_open():
+    def mcu(net, pin_name, value="RP2040"):
+        return part("U1", value, "Package_DFN_QFN:QFN-56", ("1", "+3V3", "IOVDD", "power_in"),
+                    ("2", "GND", "GND", "power_in"), ("26", net, pin_name, "input"))
+    assert rules(design(mcu("/RUN", "RUN"), cap()), "net.single_pin") == []  # RUN has an internal pull-up
+    # A label naming another signal on such a pin still reads as a connection that was meant to be made.
+    found = rules(design(mcu("DTS", "~{CTS}", "CP2102N-A02-GQFN24"), cap()), "net.single_pin")
+    assert [f.nets for f in found] == [("DTS",)]
+    assert [f.nets for f in rules(design(mcu("/RESET", "RESET"), cap()), "net.single_pin")] == [("/RESET",)]
+
+
+def test_input_driven_by_a_dnp_plug_in_module_is_not_floating():
+    from dataclasses import replace
+    switch = part("U2", "LT1965", "Package_SO:MSOP-8", ("1", "+5V", "VIN", "power_in"), ("2", "GND", "GND", "power_in"),
+                  ("3", "/3V3_EN", "~{SHDN}", "input"))
+    teensy = replace(part("U5", "Teensy4.0", "teensy:Teensy40", ("2", "/3V3_EN", "2"), ("1", "GND", "GND")), dnp=True)
+    assert rules(design(switch, teensy, cap(a="+5V")), "pin") == []  # hand-fitted plug-in board drives it
+    driver = replace(part("U5", "74HC125", "Package_SO:SOIC-14", ("2", "/3V3_EN", "1Y", "output")), dnp=True)
+    assert [f.refs for f in rules(design(switch, driver, cap(a="+5V")), "pin")] == [("U2",)]  # unfitted chip: open
+
+
+@pytest.mark.parametrize("value,name", [
+    ("SK6812MINI-E", "DOUT"), ("74HC4060", "Q12"), ("IS32LT3954", "FAULTB"), ("W6100", "XSCO"), ("FT230XS", "CBUS0"),
+    ("FT230XS", "~{RTS}")])
+def test_output_named_pins_a_symbol_types_as_inputs_stay_quiet(value, name):  # an unused output may stay open
+    assert rules(design(_open_input_chip(value, name)), "pin") == []
+
+
+def test_crystal_input_still_reports_when_its_output_side_is_quiet():
+    mcu = part("U1", "STM32WB55CGU6", "Package_DFN_QFN:QFN-48", ("1", "+3V3", "VDD", "power_in"),
+               ("2", "GND", "GND", "power_in"), ("5", "unconnected-(U1-OSC_IN-Pad5)", "OSC_IN", "input"),
+               ("6", "unconnected-(U1-OSC_OUT-Pad6)", "OSC_OUT", "input"))
+    found = rules(design(mcu), "pin")
+    assert [f.nets for f in found] == [("unconnected-(U1-OSC_IN-Pad5)",)]
+    assert [f.refs for f in rules(design(_open_input_chip("74HC165", "DS")), "pin")] == [("U1",)]  # serial data in

@@ -16,7 +16,8 @@ RELEASES = [
      "html_url": "https://github.com/F-Blaze/VelaTrace/releases/tag/v0.1.0-beta.1",
      "published_at": "2026-12-01T00:00:00Z",
      "assets": [{"name": "velatrace-demo.zip", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/velatrace-demo.zip"},
-                {"name": "VelaTrace-v0.1.0-beta.1-pcm.zip", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/VelaTrace-v0.1.0-beta.1-pcm.zip"}]},
+                {"name": "VelaTrace-v0.1.0-beta.1-pcm.zip", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/VelaTrace-v0.1.0-beta.1-pcm.zip"},
+                {"name": "SHA256SUMS", "browser_download_url": "https://github.com/F-Blaze/VelaTrace/releases/download/v0.1.0-beta.1/SHA256SUMS"}]},
     {"tag_name": "nightly", "draft": False},
 ]
 
@@ -61,6 +62,7 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(result["latest"], "v0.1.0-beta.1")
         self.assertTrue(result["is_newer"])
         self.assertTrue(result["download_url"].endswith("-pcm.zip"))
+        self.assertTrue(result["checksums_url"].endswith("/v0.1.0-beta.1/SHA256SUMS"))
         self.assertEqual(result["notes_markdown"], "## New\n- thing")
         self.assertIsNone(result["error"])
 
@@ -68,7 +70,7 @@ class CheckTests(unittest.TestCase):
         for error in (OSError("Network is unreachable"), TimeoutError(), ValueError("bad")):
             result = self.check(True, Web(error=error))
             self.assertEqual(set(result), {"current", "latest", "is_newer", "release_url", "download_url",
-                                           "notes_markdown", "published_at", "error"})
+                                           "checksums_url", "notes_markdown", "published_at", "error"})
             self.assertFalse(result["is_newer"])
             self.assertIsNone(result["latest"])
             self.assertIn("Couldn't check for updates", result["error"])
@@ -95,6 +97,15 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(web.calls, 2)
         self.check(True, web, now=T0 + timedelta(hours=25))   # manual always fetches
         self.assertEqual(web.calls, 3)
+
+    def test_failed_auto_check_retries_when_back_online(self):
+        updates.set_auto_check(self.dir, True)
+        offline = Web(error=OSError("Network is unreachable"))
+        self.assertIn("Couldn't check", self.check(False, offline)["error"])
+        online = Web()
+        result = self.check(False, online, now=T0 + timedelta(minutes=5))   # next start, back online
+        self.assertEqual(online.calls, 1)
+        self.assertTrue(result["is_newer"])
 
     def test_corrupt_state_file_is_ignored(self):
         (self.dir / updates.STATE_FILE).write_text("{not json", encoding="utf-8")

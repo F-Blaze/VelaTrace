@@ -28,9 +28,27 @@ router, routes the private board copy the DSN was exported from and returns SES 
 (Specctra Y-up, whole nanometres, the DSN's layer and via padstack names, no placement
 section because it never moves footprints), so `parse_ses` and everything after it are
 unchanged. Confirmed `all nets` width/clearance minimums raise every net class before
-routing; other targets are refused. There is no Freerouting fallback. The older
-`Freerouting` adapter (version 2.1.0, Java 21, process-local network-denial policy; see
-[external router setup and evidence](freerouting.md)) is kept for the research benchmarks only.
+routing; other targets are refused. The `Freerouting` adapter (version 2.1.0, Java 21,
+process-local network-denial policy; see [external router setup and evidence](freerouting.md))
+can be chosen in the Route tab as an experimental router.
+
+## Choosing a router
+
+The Route tab's **Router** selector (`router_choice.py`) picks the adapter; the choice is
+saved in `settings.json` (`router`). Every router feeds the same `RoutingSession`, so the
+flow is identical: preview on User.9, then KiCad DRC, then copper only when you click
+Approve.
+
+| Router | Label | How to enable |
+| --- | --- | --- |
+| Vela-routing | stable, default | Built in (needs numpy from `requirements.txt`). |
+| Freerouting 2.1.0 | experimental | Install Temurin Java 21 and the pinned JAR, then set both paths in Setup > Tools. |
+| KRT 0.22.1 | experimental, unavailable | Benchmark fixtures only, Windows x86_64 ([KRT benchmark](KRT_BENCHMARK.md)); not allowed on user boards. |
+
+A router that is not set up is listed as unavailable with a one-line note and cannot be picked. If the
+saved router fails its start-up check, VelaTrace uses Vela-routing for that session and says so
+in the status line; the saved choice is retried at the next launch. The labels describe
+release status only; no router is claimed to route better than another.
 
 `parse_ses` supports straight polyline wires and circular vias mapped through a
 trusted `ViaSpec` catalog derived by the board adapter. It verifies `library_out`

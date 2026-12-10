@@ -54,7 +54,7 @@ _REF_KIND = (("resistor", re.compile(r"R\d+[A-Za-z]?")),
              ("capacitor", re.compile(r"C\d+[A-Za-z]?")),
              ("inductor", re.compile(r"L\d+[A-Za-z]?")))
 _GROUND_RE = re.compile(r"(?i)(?:[ADP]?GND\w*|GND|VSS\w*|0V|EARTH|CHASSIS)")
-_POWER_RE = re.compile(r"(?i)(?:[+-]?\d+(?:\.\d+)?V\d*|V(?:CC|DD|BUS|BAT|IN|SYS|IO|CORE|MAIN|USB)"
+_POWER_RE = re.compile(r"(?i)(?:[+-]?\d+(?:\.\d+)?V\d*(?:DC)?|V(?:CC|DD|BUS|BAT|IN|SYS|IO|CORE|MAIN|USB)"
                        r"\w*|V\+)")
 # Signal-side parts that make a resistor a simple pull (anything else: divider, RC, LED, ...).
 _PULL_PEER_RE = re.compile(r"(?:U|IC|J|P|CN|CONN?|SW|S|BTN|TP|MOD|MCU|A)\d+[A-Za-z]?")
@@ -87,7 +87,7 @@ _LCSC_FIELDS = frozenset({
 _MPN_FIELDS = frozenset({  # "mp": the field SnapEDA symbols use
     "mpn", "mpn1", "mp", "manufacturer part", "manufacturer part number", "manufacturer part no",
     "manufacturer partno", "manufacturer pn", "mfr part", "mfr part number", "mfr part no",
-    "mfr pn", "mfg part number", "mfg pn", "part number", "partno", "part no", "pn", "p n"})
+    "mfr pn", "mfg part number", "mfg pn", "part number", "partno", "part no", "pn", "p n", "manf"})  # manf#: KiCad stock field
 _IGNORED_VALUE_WORDS = frozenset({"RES", "RESISTOR", "CAP", "CAPACITOR", "SMD", "MLCC", "CHIP",
                                   "CERAMIC"}) | frozenset(_PACKAGES)
 _E24 = frozenset(Decimal(x) for x in (
@@ -198,12 +198,22 @@ def _canonical_prefix(prefix: str, kind: str) -> str | None:
     return prefix if prefix in _ALLOWED_PREFIX[kind] else None
 
 
+_KIND_VALUE_SIZE = re.compile(r"([RCL])-(\d+(?:\.\d+)?[pnumkKMRµμ]?\d*[FH]?)-(0201|0402|0603|0805|1206|1210|2010|2512)")
+_KIND_LETTER = {"resistor": "R", "capacitor": "C", "inductor": "L"}
+
+
 def parse_value(text: str, kind: str) -> ParsedValue | None:
     """Parse passive value text such as 4k7, 4.7k, 4700, 10u, 100nF 50V X7R, 0R, 1k 1%,
     4,7uF (comma decimal), 10 kΩ, 2R2, '0402 10uF' (package/kind words are ignored)."""
     if kind not in _UNIT or not isinstance(text, str) or len(text) > 120:
         return None
     text = re.sub(r"(?<=\d),(?=\d)", ".", text.strip())  # European decimal comma
+    text = re.sub(r"(?i)(?<=\d[pnuµμ]F)x(?=\d+(?:\.\d+)?V$)", " ", text)  # '10uFx16V': value x voltage
+    # Library-style names: 'R-470R-0402', 'C-1u-0402' (kind letter, value, chip size).
+    if named := _KIND_VALUE_SIZE.fullmatch(text):
+        if named.group(1).upper() != _KIND_LETTER.get(kind):
+            return None
+        text = f"{named.group(2)} {named.group(3)}"
     tokens = [token for token in re.split(r"[\s,;_]+|(?<!\d)/|/(?!\d)", text)
               if token and token.upper() not in _IGNORED_VALUE_WORDS]
     if len(tokens) > 1 and re.fullmatch(r"\d+(?:\.\d+)?", tokens[0]) and re.fullmatch(
@@ -322,7 +332,7 @@ def rail_voltage(net: str) -> Decimal | None:
     name = base_net(net).upper().lstrip("+")
     if match := re.fullmatch(r"(\d+)V(\d+)", name):
         return Decimal(f"{match.group(1)}.{match.group(2)}")
-    if match := re.fullmatch(r"(\d+(?:\.\d+)?)V", name):
+    if match := re.fullmatch(r"(\d+(?:\.\d+)?)V(?:DC)?", name):  # 5V, 3.3VDC
         return Decimal(match.group(1))
     return Decimal(5) if name in {"VBUS", "VUSB"} else None
 
@@ -487,6 +497,8 @@ def _normalise_findings(ctx: _Context) -> list[Finding]:
                  - {None} for rated in (True, False)]
         if not same_part and all(rails) and rails[0] != rails[1]:
             continue
+        if same_part and len(ratings) > 1:
+            continue  # one part number on all; the texts differ only by a rating note the part already meets
         canonical = max(texts, key=lambda text: (
             # Never suggest a spelling that drops or lowers a stated voltage rating.
             same_part or not volts or parse_value(text, kind).voltage == max(volts),

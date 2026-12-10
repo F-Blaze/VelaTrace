@@ -2,6 +2,7 @@
 
 All board mutations belong to the separately reviewed write-safety boundary.
 """
+from dataclasses import replace
 import math
 from pathlib import Path
 from typing import Any
@@ -29,10 +30,18 @@ def _pin(fp: Any, pad: Any, bottom: bool) -> Pin:
             w, h = layers[0].size.x / 1_000_000, layers[0].size.y / 1_000_000
             turn = math.radians(pad.padstack.angle.degrees - fp.orientation.degrees)
             size = (abs(w * math.cos(turn)) + abs(h * math.sin(turn)), abs(w * math.sin(turn)) + abs(h * math.cos(turn)))
+        from kipy.proto.board.board_types_pb2 import PadType
+        if pad.pad_type == PadType.PT_NPTH:   # a bare hole has no copper to solder: not a pad for the fit checks
+            offset = size = None
     except Exception:  # a missing field leaves the fit data unknown, never fails the board read
         pass
     return Pin(pad.number, pad.net.name, position_mm=position, offset_mm=offset, through_hole=through_hole,
                size_mm=size)
+
+
+COPPER_UNREAD = "Could not read the board copper; high-speed and copper checks are skipped:"
+# KiCad gets this long to send the whole board for the heavy checks (14 MB took 13 s on a busy PC; files go to 32 MB).
+COPPER_TIMEOUT_MS = 120_000
 
 
 class KiCadReader:
@@ -44,10 +53,11 @@ class KiCadReader:
         self.version = (version.major, version.minor, version.patch)
 
     @classmethod
-    def connect(cls) -> "KiCadReader":
+    def connect(cls, timeout_ms: int = 2000) -> "KiCadReader":
+        """timeout_ms bounds each request; the heavy checks' whole-board copper read needs longer."""
         try:
             from kipy import KiCad
-            return cls(KiCad(timeout_ms=2000))
+            return cls(KiCad(timeout_ms=timeout_ms))
         except ImportError as exc:
             raise CapabilityError("Install the pinned kicad-python dependency first.") from exc
         except CapabilityError:
@@ -103,8 +113,13 @@ class KiCadReader:
         if copper:
             try:
                 routed = read_copper_ipc(board)
-            except Exception:
-                warnings.append("Could not read the board copper; high-speed checks are skipped.")
+            except Exception as exc:
+                warnings.append(f"{COPPER_UNREAD} {str(exc) or type(exc).__name__}")
+        if routed is not None and routed.pin_names:
+            # IPC pads carry no pin names; the board text does (pinfunction), and the heavy checks use them
+            # (USB D+/D- pins, clock pins) when net names say nothing.
+            components = [replace(comp, pins=tuple(replace(pin, name=routed.pin_names.get((comp.reference, pin.number), pin.name))
+                                                    for pin in comp.pins)) for comp in components]
         # Net names, not internal net codes, identify connectivity.
         return DesignSnapshot(tuple(components), "ipc-pcb", board_path,
                               copper_layers=copper_layers, warnings=tuple(warnings), copper=routed)

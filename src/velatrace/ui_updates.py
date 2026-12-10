@@ -95,7 +95,7 @@ class UpdatesMenu(QWidget):
     """Popup under the bell: version, status, the actions and the automatic-check switch."""
     check = Signal()
     notes = Signal()
-    how = Signal()
+    install = Signal()  # the Update button
     release = Signal()
     skip = Signal()
     auto = Signal(bool)
@@ -119,10 +119,11 @@ class UpdatesMenu(QWidget):
         layout.addWidget(self.status)
         available = bool(info and info.get("is_newer") and not info.get("error"))
         if available:
-            how = QPushButton("How to update")
-            how.setObjectName("primary")
-            how.clicked.connect(self.how)
-            layout.addWidget(how)
+            update = QPushButton("Update")
+            update.setObjectName("primary")
+            update.setToolTip("Downloads and installs it after you confirm. KiCad then needs a restart.")
+            update.clicked.connect(self.install)
+            layout.addWidget(update)
             row = QHBoxLayout()
             for text, signal in (("Release page", self.release), ("Skip this version", self.skip)):
                 button = QPushButton(text)
@@ -147,7 +148,7 @@ class UpdatesMenu(QWidget):
         self.auto_box.setToolTip("Asks GitHub for the latest release. Off by default; nothing else is sent.")
         self.auto_box.toggled.connect(self.auto)
         layout.addWidget(self.auto_box)
-        for signal in (self.check, self.notes, self.how, self.release, self.skip):
+        for signal in (self.check, self.notes, self.install, self.release, self.skip):
             signal.connect(self.close)
         self.setFixedWidth(300 + 2 * SHADOW)
 

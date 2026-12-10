@@ -1,11 +1,12 @@
 # Privacy and provider setup
 
-VelaTrace has no backend and no telemetry. It is offline by default: network use is opt-in, and this is the full list.
+VelaTrace has no backend and no telemetry. It is not offline-only: it goes online for the features below, each of which you turn on or click yourself, and this is the full list. Without a connection everything else keeps working.
 
 - **Optional AI provider calls** (**Explain with AI**): go only to the HTTPS endpoint you configure, using your own API key.
 - **Optional JLCPCB parts-list download** (BOM Basic/Extended hints): a one-off download of a public CSV from a third-party GitHub Pages site, which can see your IP address and user agent. See [BOM](bom.md) for sources and licence status.
 - **Optional provider-side search** (for example Groq search, which uses Tavily): processed by the provider and its search services outside the plugin, under their terms.
 - **Optional update check**: one plain `GET` to `api.github.com` for VelaTrace's public releases list. Automatic checks are off until you say yes once; see [Update check](#update-check-optional).
+- **Update** (only when you click it and confirm): downloads the new release from GitHub and installs it; see [Update](#update-only-when-you-click).
 - **Installation downloads** (the plugin source and Python packages) are separate from runtime activity.
 
 VelaTrace connects to KiCad through local IPC. Routing (Vela-routing) runs inside the plugin's own Python process and makes no network requests.
@@ -53,10 +54,18 @@ All three use verified TLS to the fixed hosts above only, refuse redirects, and 
 
 ## Update check (optional)
 
-**Check for updates** sends one `GET` to `https://api.github.com/repos/F-Blaze/VelaTrace/releases` (prereleases included) with a `VelaTrace-update-check` User-Agent. No cookie, account, installation ID, board, file name or settings are sent; GitHub sees your IP address and that request. It uses verified TLS, refuses redirects, stops after 6 seconds and reads at most 2 MB. If you are offline it says it couldn't check and nothing else happens.
+**Check for updates** sends one `GET` to `https://api.github.com/repos/F-Blaze/VelaTrace/releases` (prereleases included) with a `VelaTrace-update-check` User-Agent. No cookie, account, installation ID, board, file name or settings are sent; GitHub sees your IP address and that request. It uses verified TLS, refuses redirects, stops after 6 seconds and reads at most 2 MB. If you are offline it says it couldn't check and nothing else happens. A failed automatic check is not remembered, so it runs again the next time VelaTrace opens while you are online.
 
 - **Manual check** (from the menu) always runs when you click it.
 - **Automatic check** runs only after you answer yes to the one-time question, at most once a day; within the day the cached answer is reused without contacting GitHub. Answering no (or closing the question) keeps it off.
 - Your answer and the last result (version, release link, notes, time) are stored in `updates.json` in the config folder. Delete it to be asked again.
 
-VelaTrace never downloads or installs updates itself. When a newer release exists it shows the release notes and tells you to update from KiCad's **Plugin and Content Manager**, with a link to the release zip on GitHub.
+## Update (only when you click)
+
+Nothing is downloaded or installed in the background. When a newer release is offered, **Update** asks "Update to vX now? KiCad needs a restart." and only on **Yes**:
+
+- It sends two `GET` requests with a `VelaTrace-update` User-Agent: one for the release's `SHA256SUMS` file and one for its `*-pcm.zip`, both at `https://github.com/F-Blaze/VelaTrace/releases/download/...`. GitHub answers those with a redirect to its file host (`release-assets.githubusercontent.com` or `objects.githubusercontent.com`), which is the only other host it follows. No cookie, account, installation ID, board, file name or settings are sent; GitHub sees your IP address and those requests. Verified TLS, at most 50 MB, 2 minutes in total.
+- The zip is installed only if its SHA-256 matches the `SHA256SUMS` line for it. A release without that file is not installed this way: you get the manual steps instead.
+- The download and the unpacked files go to `update/` in the config folder. Then the files in VelaTrace's plugin folder (KiCad's `3rdparty/plugins/com_github_f-blaze_velatrace`) are replaced and the VelaTrace entry in KiCad's `installed_packages.json` is set to the new version, as KiCad's **Plugin and Content Manager** would do. The previous files stay in `update/old` until the next update. Any error puts the previous files and entry back. At its next start KiCad installs any new Python packages the new version lists.
+- Offline, it says so and changes nothing; the offer stays, so you can click **Update** again once you're back online.
+- A git checkout, a copy not installed by the Plugin and Content Manager, or a version pinned there is never changed: you get the manual steps (Plugin and Content Manager, or the release zip with **Install from File**).
