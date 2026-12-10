@@ -63,8 +63,13 @@ real config and the git clone in `Documents\KiCad\10.0\plugins\VelaTrace` were n
 
 An earlier run on `main` + version bump only (zip `e6e3515d…`) gave the same Check design result.
 
-Not covered: Route board, heavy checks, one-click Update, Linux and macOS. The "Check for updates
-automatically?" prompt appeared in the first run but not in this one; not investigated.
+Not covered: Route board, heavy checks, one-click Update, Linux and macOS.
+
+Isolation gap: VelaTrace keeps its own settings in `%LOCALAPPDATA%\F-Blaze\VelaTrace` (Qt
+AppConfigLocation), which the KICAD_* variables do not redirect. The first run's "No" to "Check for
+updates automatically?" was saved there, so this run skipped that prompt (not a regression); the
+file was then deleted to restore the user's state. Qt reads that folder from Windows, not from an
+environment variable, so a fully clean test needs a separate Windows user or a VM.
 
 ## Before tagging
 
