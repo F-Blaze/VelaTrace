@@ -331,7 +331,7 @@ class SettingsDialog(QDialog):
         checks = section("Checks", False)
         self.experimental = QCheckBox("Hide beta checks")
         self.experimental.setChecked(settings.hide_experimental)
-        self.experimental.setToolTip("Beta checks were right less than 80% of the time on fresh test boards. "
+        self.experimental.setToolTip("Beta checks are not yet shown to be right at least 80% of the time on fresh test boards. "
                                      "They show as Info notes marked \"beta\" unless hidden. "
                                      "Takes effect on the next check.")
         checks.addRow(self.experimental)
@@ -449,7 +449,7 @@ class FindingCard(SpotlightCard):
         row.addWidget(self.title, 1)
         if finding.rule in BETA_RULES:
             self.beta = label("beta", muted=True)
-            self.beta.setToolTip("Beta check: right less than 80% of the time on fresh test boards")
+            self.beta.setToolTip("Beta check: not yet shown to be right at least 80% of the time on fresh test boards")
             row.addWidget(self.beta)
         cost = ""
         if finding.cost_delta is not None:

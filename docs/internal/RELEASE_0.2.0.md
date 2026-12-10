@@ -17,14 +17,16 @@ Version 0.2.0 everywhere: `pyproject.toml`, `velatrace.__version__`, PCM entry `
 > **What's new:** 23 new checks (4 on the PCB layout), fewer wrong findings, router choice on the
 > Route tab, an opt-in update check, and one-click Update. Full list: CHANGELOG.md.
 >
-> **Labelled parts:** four checks are marked *beta* (`i2c.pullup.missing`, `net.single_pin`,
-> `pin.input_floating`, `connector.usbc_cc_missing`). They show as Info notes tagged "beta";
+> **Labelled parts:** checks not yet shown to be precise enough are marked *beta*, among them
+> `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and `connector.usbc_cc_missing`
+> (full list in docs/behavior-and-limits.md). They show as Info notes tagged "beta";
 > **Setup → Hide beta checks** leaves them out. **Run heavy checks** and the Freerouting router
 > choice are *experimental* and opt-in.
 >
 > **Platform:** KiCad 10, tested on Windows only. Linux and macOS are untested.
 >
-> **Accuracy:** a measured table for this version will be added here before publishing.
+> **Accuracy:** accuracy for 0.2.0 will be measured on boards it has never seen and published after
+> the release.
 >
 > Found a wrong finding or a missed mistake? Please open an issue with the board (or a small
 > excerpt) and what you expected.
@@ -57,10 +59,10 @@ one-click Update, Linux and macOS.
 
 ## Before tagging
 
-1. Merge #74, then #110 and #108 → #109 (their base is #74's head branch; retarget to `main`),
-   #111 → #112, and #113; then rebase this branch on `main`.
-2. Full test suite and ruff on the merged `main`.
-3. Rebuild the zip, repeat the fresh-install test, update the hash above.
-4. Final accuracy measurement; add the table to the README and these notes.
-5. Signed tag `v0.2.0`, GitHub release (not pre-release) with the three assets.
-6. Update MR !745 at gitlab.com/kicad/addons/metadata with the 0.2.0 entry (real sha256/sizes).
+1. Review and merge this one PR (it already contains #74, #110, #108, #109, #111, #112, #113 and
+   #115); then close those as superseded (keep the branches).
+2. Rebuild the zip from the merged `main`, check the hash against the fresh-install record above.
+3. Signed tag `v0.2.0`, GitHub release (not pre-release) with the PCM zip, the demo zip and
+   `SHA256SUMS`.
+4. Update MR !745 at gitlab.com/kicad/addons/metadata with the 0.2.0 entry (real sha256/sizes).
+5. After the release: measure 0.2.0 on fresh boards and publish the table.

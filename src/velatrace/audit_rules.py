@@ -2654,8 +2654,8 @@ def tick() -> None:
 
 
 # Shown under the "Heavy checks" heading: every hs.*/fit.* rule is still experimental (BETA_RULES).
-HEAVY_NOTE = ("Experimental: on about 2,000 boards these notes pointed at a real problem about 1 time in 3 or less. "
-              "Most were true but harmless, because the board does not say how fast each signal runs. "
+HEAVY_NOTE = ("Experimental: these notes are often wrong or harmless. "
+              "Many are true but harmless, because the board does not say how fast each signal runs. "
               "Treat them as places to look, not errors.")
 
 

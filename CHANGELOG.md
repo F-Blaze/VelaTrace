@@ -4,12 +4,13 @@
 
 First stable version. VelaTrace is no longer marked alpha: the version is a plain 0.2.0, and the
 KiCad Plugin Manager lists it as stable. Tested on Windows with KiCad 10 only; Linux and macOS
-are untested.
+are untested. Accuracy for 0.2.0 will be measured on fresh boards and published after the release.
 
 Some parts are still marked inside VelaTrace and in the docs:
-- **Beta checks:** `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
-  `connector.usbc_cc_missing` show as Info notes tagged "beta". **Setup → Hide beta checks**
-  leaves them out.
+- **Beta checks:** checks not yet shown to be precise enough on fresh boards, among them
+  `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and `connector.usbc_cc_missing`,
+  show as Info notes tagged "beta". **Setup → Hide beta checks** leaves them out. The full list
+  is in docs/behavior-and-limits.md.
 - **Experimental:** the opt-in **Run heavy checks** (`hs.*` high-speed and `fit.*` footprint-fit
   rules), and the Freerouting router choice. Vela-routing stays the default router.
 
@@ -18,7 +19,7 @@ Some parts are still marked inside VelaTrace and in the docs:
 - `decoupling.missing` is no longer beta (#110).
 - A part-facts table with datasheet sources for internal pull-ups and pins that may stay open (#110).
 - Heavy checks run within a time limit, handle large boards and only read the board (#108, #109).
-- Choose the router on the Route tab: Vela-routing (default), Freerouting (experimental); KRT is listed but runs on benchmark boards only (#113).
+- Choose the router on the Route tab: Vela-routing (default), Freerouting (experimental); KRT is listed but runs on benchmark boards only (#113). Stable/experimental chips in the menu (#115).
 - Opt-in update check with a bell menu and toast (#77, #78). A failed check retries the next time
   VelaTrace opens with a connection (#111).
 - One-click **Update**: downloads the release zip, checks its SHA-256 and installs it the way the
@@ -37,6 +38,8 @@ Some parts are still marked inside VelaTrace and in the docs:
 - The README no longer says "offline by default": update checks (after you say yes) and the
   features you click go online. Nothing breaks offline (#111).
 - Setup's "Hide experimental checks" is now "Hide beta checks" (#110).
+- Old accuracy figures from earlier versions are gone from the README, the docs, the listing and the
+  app; the earlier measurements stay as history in docs/benchmarks.
 
 ## 0.1.0-alpha.3 and earlier
 

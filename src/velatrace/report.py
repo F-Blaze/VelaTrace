@@ -47,7 +47,7 @@ def _money(value: Decimal) -> str:
 
 
 def _finding(item: Finding) -> str:
-    beta = ' <small title="Right less than 80% of the time on fresh test boards">(beta)</small>'         if item.rule in BETA_RULES else ""
+    beta = ' <small title="Not yet shown to be right at least 80% of the time on fresh test boards">(beta)</small>'         if item.rule in BETA_RULES else ""
     rows = [f'<div class="t">{_esc(item.title)}{beta}</div>']
     for label, value in (("Refs", ", ".join(item.refs)), ("Nets", ", ".join(item.nets)),
                          ("Evidence", item.evidence), ("Fix", item.fix),
