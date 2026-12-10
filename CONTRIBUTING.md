@@ -15,7 +15,7 @@ python -m velatrace --demo
 
 Use `QT_QPA_PLATFORM=offscreen` on a headless host. Normal tests need no key or running editor. Native Freerouting and KiCad CLI tests skip unless explicitly configured; follow [testing.md](docs/testing.md) to run them. A skip is not a passed integration test. Never submit API keys, confidential boards, provider responses or private recovery backups as fixtures. Fixtures must be authored for this project or have an explicit compatible license and provenance.
 
-Alpha: install from a tagged release when available; cloning `main` is for testers. Development checkouts may be used for local review and synthetic tests. Do not recommend `main` or a feature branch to end users.
+Install from a tagged release when available; cloning `main` is for testers. Development checkouts may be used for local review and synthetic tests. Do not recommend `main` or a feature branch to end users.
 
 ## Changes and review
 

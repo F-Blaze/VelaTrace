@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/github/license/F-Blaze/VelaTrace)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/F-Blaze/VelaTrace/ci.yml?branch=main&label=CI)](https://github.com/F-Blaze/VelaTrace/actions/workflows/ci.yml)
 [![KiCad 10](https://img.shields.io/badge/KiCad-10%20(Windows%20only%20tested)-314cb0)](https://www.kicad.org/)
-[![Status: alpha](https://img.shields.io/badge/status-alpha-orange)](#honest-limits)
+[![Release](https://img.shields.io/github/v/release/F-Blaze/VelaTrace)](https://github.com/F-Blaze/VelaTrace/releases/latest)
 
 <p align="center">
   <img src="docs/hero.gif" alt="VelaTrace checking a small demo board in KiCad 10: finds an LED with no resistor and a capacitor value written two ways, the fix, a re-check, then routing the board" width="820">
@@ -45,7 +45,7 @@ Full list: [docs/behavior-and-limits.md](docs/behavior-and-limits.md#built-in-au
 
 You need KiCad 10 (tested on Windows only).
 
-1. In KiCad open the **Plugin and Content Manager**, search for **VelaTrace**, click **Install**, then **Apply Pending Changes**. Without the Plugin Manager (offline, or an older KiCad index), download `VelaTrace-v0.1.0-alpha.3-pcm.zip` from the [v0.1.0-alpha.3 release](https://github.com/F-Blaze/VelaTrace/releases/tag/v0.1.0-alpha.3) and use **Install from File...**. (If you installed earlier with `git clone`, delete that `plugins/VelaTrace` folder first.)
+1. In KiCad open the **Plugin and Content Manager**, search for **VelaTrace**, click **Install**, then **Apply Pending Changes**. Without the Plugin Manager (offline, or an older KiCad index), download `VelaTrace-v0.2.0-pcm.zip` from the [v0.2.0 release](https://github.com/F-Blaze/VelaTrace/releases/tag/v0.2.0) and use **Install from File...**. (If you installed earlier with `git clone`, delete that `plugins/VelaTrace` folder first.)
 2. When KiCad asks to enable the KiCad API, click **Yes**. (Missed it? **Preferences > Plugins**, tick **Enable KiCad API**.)
 3. Open the PCB Editor. The first start installs about 300 MB of Python packages (about 4 minutes for me), then a VelaTrace button appears. Click it, then **Check design**.
 
@@ -53,7 +53,7 @@ No button? **Preferences > Plugins**, right-click VelaTrace, **Recreate Plugin E
 
 ## Try it safely
 
-Open the demo board in [examples/velatrace-demo](examples/velatrace-demo) (also on the release page as `velatrace-demo-v0.1.0-alpha.3.zip`). It has mistakes planted on purpose. The check only reads your board, so nothing changes.
+Open the demo board in [examples/velatrace-demo](examples/velatrace-demo) (also on the release page as `velatrace-demo-v0.2.0.zip`). It has mistakes planted on purpose. The check only reads your board, so nothing changes.
 
 ## Routing (optional)
 
@@ -65,9 +65,9 @@ Before routing, see [Details](#details) for the few settings it needs. Try it on
 
 ## Honest limits
 
-- It is an **alpha**. Expect rough edges.
+- Some checks are marked **beta** (shown as Info notes, Setup can hide them) and the opt-in heavy checks are **experimental**: they are wrong more often than the rest.
 - **KiCad 10 only**, and **tested on Windows only**.
-- It is a first pass, not a design review. On an earlier test of 12 boards it had never seen, **14 of 22** findings were right (64%); a later test on 10 more boards scored much lower (see [Details](#details)). **This version (alpha.3) has not yet been measured on boards it has never seen.** It won't catch every problem a reviewer would. The judges were AI reviewers, not human engineers, and the samples are small.
+- It is a first pass, not a design review. On an earlier test of 12 boards it had never seen, **14 of 22** findings were right (64%); a later test on 10 more boards scored much lower (see [Details](#details)). **This version (0.2.0) has not yet been measured on boards it has never seen.** It won't catch every problem a reviewer would. The judges were AI reviewers, not human engineers, and the samples are small.
 - In those tests it found only about **3 to 4 in 10** of the problems the reviewers found. Treat every result as a hint.
 - I built it with AI help. That is exactly why I measured it. Numbers and method: [Details](#details).
 
