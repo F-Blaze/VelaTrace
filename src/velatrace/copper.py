@@ -347,6 +347,8 @@ _CLASS_HINTS = (("usb", "USB"), ("ethernet", "ETH"), ("hdmi", "HDMI"), ("lvds/mi
                 ("lvds/mipi", "MIPI"), ("sdio/sd", "SDIO"), ("qspi", "QSPI"), ("rf", "RF"))
 # A net class that says "impedance controlled / differential" without naming the interface.
 _FAST_CLASS = re.compile(r"DIFF|PAIR|IMPED|HIGH.?SPEED|\bHS\b|Z\d{2,3}\b|\d{2,3}\s*(?:R|OHM|Ω)\b", re.IGNORECASE)
+# ...unless the class or name says analog audio (a MIC_DIFF class, MK11_P/MK11_N): differential, but kHz.
+_ANALOG = re.compile(r"MIC|AUDIO|SPK|SPEAKER|HEADPHONE|ANALOG|LINE_?(?:IN|OUT)|(?<![A-Z])MK\d", re.IGNORECASE)
 _SLOW = re.compile(r"(?:^|_)(?:SPI\d?|I2C\d?|I2S\d?|UART\d?|SWD|JTAG|SCL|SDA)(?:_|$)")
 # Sideband control around a clock (PCIe CLKREQ#, CLK_nREQ, CLK_EN, CLK_OE): slow open-drain or logic-level
 # handshakes, never the clock itself. Not "CLK_N", which is the negative half of a clock pair.
@@ -391,13 +393,15 @@ def find_high_speed(names: Iterable[str], net_classes: Mapping[str, NetClassInfo
 
     Pairs come from ``differential_pairs`` (…+/…-, …_P/…_N, …DP/…DM …) but are kept only
     when a member has an interface guess or sits in a net class named like a
-    differential/impedance class, so MOTOR_P/MOTOR_N style pairs are not reported."""
+    differential/impedance class (not an analog audio one), so MOTOR_P/MOTOR_N style pairs are not reported."""
     net_classes = net_classes or {}
     names = sorted(set(names))
     classes = {name: (net_classes[name].name if name in net_classes else "") for name in names}
     found = {name: guess for name in names if (guess := interface_guess(name, classes[name]))}
     pairs = tuple(pair for pair in differential_pairs(names)
-                  if any(member in found or _FAST_CLASS.search(classes[member]) for member in pair))
+                  if any(member in found or (_FAST_CLASS.search(classes[member])
+                                             and not _ANALOG.search(f"{net_label(member)} {classes[member]}"))
+                         for member in pair))
     return HighSpeedNets(found, pairs)
 
 
@@ -416,7 +420,7 @@ def _via_delay_ps(via: Via, copper: BoardCopper) -> float:
     """Via allowance: its barrel length (span share of board thickness) at FR-4 speed.
 
     ponytail: ignores pad/antipad capacitance and stubs; a field solver gives the real figure."""
-    share = (len(via.layers) - 1) / max(len(copper.layers) - 1, 1)
+    share = min(max(len(via.layers) - 1, 0) / max(len(copper.layers) - 1, 1), 1.0)   # no layer list read: no barrel
     return homogeneous_delay_ps(share * copper.thickness_mm, FR4_EPSILON_R)
 
 

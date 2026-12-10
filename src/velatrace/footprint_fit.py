@@ -43,7 +43,7 @@ import math
 import re
 from typing import Iterable, Sequence
 
-from .audit_rules import part_kind
+from .audit_rules import is_ground, part_kind
 from .easyeda import RealPart
 from .findings import Finding, Severity
 from .models import Component, DesignSnapshot
@@ -129,6 +129,17 @@ def _group(pads: Sequence[tuple]) -> list[Group]:
             if number.strip().upper() not in _MECHANICAL and _one_pad(pads[i], pads[j]):
                 parent[root(i)] = root(j)
         same.append(i)
+    # Pads whose copper touches are one pad whatever their numbers: a USB-C footprint draws each combined
+    # GND/VBUS pad (A1B12, A4B9) as two abutting 0.3 mm halves numbered A1 and B12.
+    sized = sorted((i for i, pad in enumerate(pads) if len(pad) > 4 and isinstance(pad[4], tuple)
+                    and pad[0].strip().upper() not in _MECHANICAL), key=lambda i: pads[i][1])
+    widest = max((pads[i][4][0] for i in sized), default=0.0)
+    for n, i in enumerate(sized):
+        for j in sized[n + 1:]:
+            if pads[j][1] - pads[i][1] > widest + _TOUCH_MM:
+                break
+            if _touch(pads[i], pads[j], _TOUCH_MM):
+                parent[root(j)] = root(i)
     runs: dict[int, list[tuple]] = {}
     for i, pad in enumerate(pads):
         runs.setdefault(root(i), []).append(pad)
@@ -145,9 +156,17 @@ def _one_pad(a: tuple, b: tuple) -> bool:
     (a pad built from several shapes); otherwise closer than _SAME_PAD_MM. A switch's two "1" terminals
     2.45 mm apart are two pads."""
     if len(a) > 4 and len(b) > 4 and isinstance(a[4], tuple) and isinstance(b[4], tuple):
-        return (abs(a[1] - b[1]) <= (a[4][0] + b[4][0]) / 2 + 0.05
-                and abs(a[2] - b[2]) <= (a[4][1] + b[4][1]) / 2 + 0.05)
+        return _touch(a, b, 0.05)
     return math.dist(a[1:3], b[1:3]) < _SAME_PAD_MM
+
+
+_TOUCH_MM = 0.02   # differently numbered pads this close are abutting (rounding), not a fine-pitch gap
+
+
+def _touch(a: tuple, b: tuple, slack: float) -> bool:
+    """The two pads' copper boxes overlap or abut (within slack mm)."""
+    return (abs(a[1] - b[1]) <= (a[4][0] + b[4][0]) / 2 + slack
+            and abs(a[2] - b[2]) <= (a[4][1] + b[4][1]) / 2 + slack)
 
 
 def _mostly_tht(pads: Sequence[Group]) -> bool | None:
@@ -440,6 +459,12 @@ def compare(reference: str, kicad_pads: Iterable[Pad], real: RealPart,
         if names and not mirrored and all(_same_function(names.get(fp[i][0].upper(), ""),
                                                           part_names.get(part[j][0].upper(), ""))
                                           for i, j in enumerate(nearest)):
+            return []
+        # A power connector whose part data names its pins + and - (XT30, XT60: libraries number them
+        # either way round): wired right when the pad at the part's "-" is ground and the one at "+" is not.
+        polar = [(net(fp[i][0]), part_names.get(part[j][0].upper(), "").strip()) for i, j in enumerate(nearest)]
+        if not mirrored and {"+", "-"} <= {sign for _, sign in polar} and all(
+                found and is_ground(found) == (sign == "-") for found, sign in polar if sign in ("+", "-")):
             return []
         wrong.append(bad)
     bad = min(wrong, key=len)

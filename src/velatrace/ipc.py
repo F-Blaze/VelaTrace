@@ -30,6 +30,9 @@ def _pin(fp: Any, pad: Any, bottom: bool) -> Pin:
             w, h = layers[0].size.x / 1_000_000, layers[0].size.y / 1_000_000
             turn = math.radians(pad.padstack.angle.degrees - fp.orientation.degrees)
             size = (abs(w * math.cos(turn)) + abs(h * math.sin(turn)), abs(w * math.sin(turn)) + abs(h * math.cos(turn)))
+        from kipy.proto.board.board_types_pb2 import PadType
+        if pad.pad_type == PadType.PT_NPTH:   # a bare hole has no copper to solder: not a pad for the fit checks
+            offset = size = None
     except Exception:  # a missing field leaves the fit data unknown, never fails the board read
         pass
     return Pin(pad.number, pad.net.name, position_mm=position, offset_mm=offset, through_hole=through_hole,
