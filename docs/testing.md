@@ -10,6 +10,8 @@ python -m pytest
 
 Linux CI installs `libegl1` and `libopengl0`, sets `QT_QPA_PLATFORM=offscreen`, verifies the pinned SDK and Qt imports, then runs the same checks. UI tests also select offscreen rendering locally. No API key, external provider calls, or running KiCad instance is needed for this suite. Ruff checks syntax errors, invalid comparisons and control flow, and undefined names; it does not enforce a broad formatting rewrite.
 
+A second CI job, "Tests with real KiCad", runs `test_native_kicad.py`, `test_jlc_export.py` and `test_kicad_cli.py` inside KiCad's official 10.0.9 Docker image (pinned by digest, no network) and fails if any of them is skipped. It covers `kicad-cli` and `pcbnew` on Linux only: not the live editor, IPC, Undo, a Plugin Manager install or Windows.
+
 Phase 5 local evidence on Windows, 2026-09-22: **101 passed, 58 subtests passed**, with correctness lint passing and no skips. Both optional native tests (Freerouting and KiCad CLI) were enabled in that run. The default suite skips these two tests unless their executable paths are configured. The SDK geometry tests use real `kicad-python==0.8.0` wrappers; the UI tests use real `PySide6-Essentials==6.10.2` offscreen widgets. Mocked IPC/DRC tests do not certify a real KiCad transaction.
 
 After the final audit review on 2026-09-23: **105 passed, 63 subtests passed, zero skips**, with both native integrations enabled. Added regressions bind classification consent to provider/model and token budget, and exclude uncertain duplicate/optional verdicts from savings. Correctness lint passed.
