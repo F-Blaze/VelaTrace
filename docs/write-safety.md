@@ -212,12 +212,15 @@ one Redo puts the copper back without the preview. Nothing is half applied:
 
 KiCad's API cannot leave an entry out of the undo history, so the two preview steps
 stay there below the copper: a second Undo shows the preview again and a third removes
-it. Edits made before **Route board** come after those. Undo of the copper invalidates
-the plugin's evidence; route again before further approval. Approval leaves the board
-unsaved in KiCad; the user saves normally. Do not save a board while temporary graphics are present. Close/reject
-must call `clear_preview()` first. If the plugin crashes, retained exact-ID
-journals and live/saved board copies provide manual recovery; automatic crash
-reconciliation is not implemented and no arbitrary layer cleanup is attempted.
+it. KiCad's Edit menu names each step. Edits made before **Route board** come after
+those. Undo of the copper invalidates the plugin's evidence; route again before
+further approval.
+
+Approval leaves the board unsaved in KiCad; the user saves normally. Do not save a
+board while temporary graphics are present. Close/reject must call `clear_preview()`
+first. If the plugin crashes, retained exact-ID journals and live/saved board copies
+provide manual recovery; automatic crash reconciliation is not implemented and no
+arbitrary layer cleanup is attempted.
 
 ## Verification limits
 
@@ -229,7 +232,9 @@ checked offline. On 2026-09-27, the installed KiCad 10.0.4 editor and matching C
 passed a disposable two-pad routing test with real Freerouting 2.1.0: zero DRC
 violations/unconnected items, User.9 preview, approval without saving, live reads
 inside the commit, preview removal, one-step Undo restoring the preview, and guarded
-cleanup. Saved board bytes were unchanged. (Since then approval uses two commits, so
-one Undo no longer restores the preview.) See [current review](internal/REVIEW_2026_09_27.md)
-and [testing.md](testing.md). This is one supported geometry case, not blanket
+cleanup. Saved board bytes were unchanged. See [current review](internal/REVIEW_2026_09_27.md)
+and [testing.md](testing.md). On 2026-12-22, with approval as two commits, KiCad 10.0.4
+on Windows was checked on the demo board: after one Undo the saved board matched the
+unrouted one line for line (twice), Redo brought back only copper, and an unsaved edit
+made before routing survived. These are single supported geometry cases, not blanket
 KiCad-version or operating-system certification.
