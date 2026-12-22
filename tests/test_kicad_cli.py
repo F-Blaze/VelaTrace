@@ -91,7 +91,9 @@ class KiCadCliTests(unittest.TestCase):
         self.assertFalse(Path(home).exists())   # removed afterwards
 
     def test_missing_cli_is_actionable(self):
-        with patch.dict(os.environ, {"PATH": ""}):
+        # find_tool also looks beside the base Python, where a real KiCad may be installed.
+        with tempfile.TemporaryDirectory() as empty, patch.dict(os.environ, {"PATH": ""}), \
+                patch.object(sys, "_base_executable", str(Path(empty) / "python"), create=True):
             with self.assertRaisesRegex(CapabilityError, "Install KiCad 9"):
                 KiCadCli()
 
