@@ -35,8 +35,8 @@ UI integration order:
    **Approve anyway** override is `session.approve(writer, drc_override=True)`: it lifts
    only the gate on known DRC violations. The writer records
    `{"drc_override": {"violations": n, "blocking_reasons": [...]}}` in that commit's
-   `intent.json` and `completion.json`. Its single
-   transaction removes the preview and adds the candidate copper. Do not call
+   `intent.json` and `completion.json`. The writer removes the preview in one
+   transaction, then adds the candidate copper in a second one. Do not call
    `board.save()` afterward: saving is the user's explicit KiCad action.
 6. On normal close or when leaving Route mode, clear temporary graphics. If cleanup
    refuses or IPC is uncertain, display the error and backup path; do not silently
@@ -186,7 +186,7 @@ created, so backups and records are not committed by accident.
 
 **Retention.** Each safety check writes a backup folder (`<board>-<uuid>`: saved
 board, live board, saved project). Only the newest **20** per board keep those
-copies (`BoardSafety.keep_backups`; one route attempt makes about eight); older
+copies (`BoardSafety.keep_backups`; one route attempt makes about nine); older
 copies are deleted when a new backup is written. The small `intent.json` and
 `completion.json` of older transactions are kept as the audit trail (for example
 of an "Approve anyway"). Bare-uuid folders from earlier releases are pruned by
@@ -199,14 +199,28 @@ existing coincident User.9 line with the new UUID. The board-change check must n
 ignore that disappearance. Approved copper is read back by UUID and exact geometry
 after the commit; missing/mismatched copper blocks retries as an uncertain write.
 
-Approval removes the owned preview and creates all approved copper inside one
-`begin_commit` / `push_commit` pair. It leaves the board unsaved in KiCad; the user
-saves normally. One KiCad Undo is intended to revert that whole commit, restoring
-the preview. That undo invalidates the plugin's evidence; refresh before further
-routing. Do not save a board while temporary graphics are present. Close/reject
-must call `clear_preview()` first. If the plugin crashes, retained exact-ID
-journals and live/saved board copies provide manual recovery; automatic crash
-reconciliation is not implemented and no arbitrary layer cleanup is attempted.
+Approval uses two `begin_commit` / `push_commit` pairs: the first removes the owned
+preview, the second creates all approved copper. Both have their own backup and
+journal and repeat the same checks (saved file, project rules, live board). KiCad
+undoes whole commits, so a shared commit would make one Undo draw the preview again.
+With two, one KiCad Undo returns the board to how it was before **Route board**, and
+one Redo puts the copper back without the preview. Nothing is half applied:
+- if removing the preview fails, that commit is dropped and no copper is attempted;
+- if its result is uncertain, further writes are blocked and no copper is attempted;
+- if the copper fails, its commit is dropped and the board is as it was before
+  routing. Approving again retries it.
+
+KiCad's API cannot leave an entry out of the undo history, so the two preview steps
+stay there below the copper: a second Undo shows the preview again and a third removes
+it. KiCad's Edit menu names each step. Edits made before **Route board** come after
+those. Undo of the copper invalidates the plugin's evidence; route again before
+further approval.
+
+Approval leaves the board unsaved in KiCad; the user saves normally. Do not save a
+board while temporary graphics are present. Close/reject must call `clear_preview()`
+first. If the plugin crashes, retained exact-ID journals and live/saved board copies
+provide manual recovery; automatic crash reconciliation is not implemented and no
+arbitrary layer cleanup is attempted.
 
 ## Verification limits
 
@@ -219,5 +233,8 @@ passed a disposable two-pad routing test with real Freerouting 2.1.0: zero DRC
 violations/unconnected items, User.9 preview, approval without saving, live reads
 inside the commit, preview removal, one-step Undo restoring the preview, and guarded
 cleanup. Saved board bytes were unchanged. See [current review](internal/REVIEW_2026_09_27.md)
-and [testing.md](testing.md). This is one supported geometry case, not blanket
+and [testing.md](testing.md). On 2026-12-22, with approval as two commits, KiCad 10.0.4
+on Windows was checked on the demo board: after one Undo the saved board matched the
+unrouted one line for line (twice), Redo brought back only copper, and an unsaved edit
+made before routing survived. These are single supported geometry cases, not blanket
 KiCad-version or operating-system certification.

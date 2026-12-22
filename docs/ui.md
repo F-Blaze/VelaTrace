@@ -64,6 +64,9 @@ from KiCad…** appears: export Specctra DSN from KiCad's File menu, pick it, co
 it is fresh, and routing continues. That DSN gets the same checks. Successful approval reports track,
 via and layer counts after reading the copper back from KiCad. Failed approval
 retains the panel preview with an explicit error; that is not a new routing run.
+The preview lines may already be gone from the board; approving again still works.
+One Undo in KiCad takes applied copper back and leaves no preview lines. Pressing
+Undo again steps back through the preview: it appears once more, then goes.
 An uncertain result blocks retry until inspected.
 
 Before routing starts, **Route board** checks User.9. Old

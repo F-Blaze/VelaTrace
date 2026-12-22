@@ -283,8 +283,8 @@ PREVIEW_LAYERS = ("User.9", "User.8", "User.7", "User.6", "User.5", "User.4", "U
 
 class BoardSafety:
     preview_layer_name = "User.9"
-    # Board copies kept per board. A route attempt makes about eight, so this is the
-    # last two or three attempts; older copies are deleted, their small journals stay.
+    # Board copies kept per board. A route attempt makes about nine, so this is the
+    # last two attempts; older copies are deleted, their small journals stay.
     keep_backups = 20
 
     def __init__(self, board, board_path: Path, *, factory=None, journal_dir: Path | None = None):
@@ -611,9 +611,10 @@ class BoardSafety:
         additions = self.factory.annotations(rows, self._preview_layer())
         self._mutate(additions, remove_owned=True, message="VelaTrace audit suggestions", temporary=True)
 
-    def clear_preview(self):
+    def clear_preview(self, **checks):
+        """checks: the same expected_digest/expected_board/context guards _mutate takes."""
         if self.owned:
-            self._mutate([], remove_owned=True, message="Remove VelaTrace temporary graphics")
+            self._mutate([], remove_owned=True, message="Remove VelaTrace temporary graphics", **checks)
 
 
 def one_layers(root):
@@ -640,7 +641,11 @@ class SafeBoardWriter:
             raise ValidationError("Project rules changed after validation; route again.")
         self.safety.assert_matches(dsn, expected_board=snapshot)
         additions = self.safety.factory.copper(items, self.safety.board)
+        checks = {"expected_digest": dsn.ticket.board_digest, "context": context, "expected_board": snapshot}
+        # Two commits on purpose. KiCad undoes whole commits, so removing the preview in the
+        # copper commit would make one Undo draw the preview again. If the copper then fails,
+        # the board is as it was before routing and the same approval can be retried.
+        self.safety.clear_preview(**checks)
         self.safety._mutate(additions, remove_owned=True, message="VelaTrace approved routing",
-                            expected_digest=dsn.ticket.board_digest, context=context, expected_board=snapshot,
-                            verify_copper=True, record=record)
+                            verify_copper=True, record=record, **checks)
         self.validator.evidence = None

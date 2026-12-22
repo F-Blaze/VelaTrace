@@ -7,6 +7,11 @@
   80% bar. Its findings still show as Info notes, now tagged "beta", and **Setup → Hide beta checks**
   hides them. What the check reports has not changed.
 
+### Fixed
+- One Undo after **Approve and apply copper** now returns the board to how it was before **Route
+  board**. Before, it removed the copper but drew the dashed preview lines again, and saving kept
+  them in the board file.
+
 ## 0.2.0 (unreleased, draft)
 
 First stable version. VelaTrace is no longer marked alpha: the version is a plain 0.2.0, and the

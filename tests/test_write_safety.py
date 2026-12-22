@@ -35,6 +35,7 @@ class FakeBoard:
         self.source = BOARD
         self.items = {}
         self.events = []
+        self.undo_stack = []  # KiCad keeps one entry per pushed commit
         self.fail = ""
 
     def get_as_string(self):
@@ -85,6 +86,10 @@ class FakeBoard:
         self.events.append("push")
         if self.fail == "push":
             raise TimeoutError()
+        self.undo_stack.append(self.previous)
+
+    def undo(self):
+        self.items = self.undo_stack.pop()
 
     def drop_commit(self, commit):
         self.events.append("drop")
@@ -145,11 +150,74 @@ class SafetyTests(unittest.TestCase):
         self.board.events.clear()
         self.safety.factory.copper = lambda items, board: [Item(item.id) for item in items]
         SafeBoardWriter(self.safety, validator).apply(self.dsn, self.plan, report)
-        self.assertEqual(self.board.events.count("push"), 1)
+        self.assertEqual(self.board.events.count("push"), 2)  # preview removal, then copper
         self.assertNotIn("preview-a", self.board.items)
         self.assertFalse(self.safety.owned)
         self.assertIn("21 20", self.board.source)
         self.assertEqual(self.path.read_text(encoding="utf-8"), BOARD)
+
+    def approval_with_preview(self):
+        """A user drawing, a validated route and its preview on the board, ready to approve."""
+        self.board.items["user-drawing"] = Item("user-drawing")
+        validator = SafeCandidateValidator(self.safety, SimpleNamespace(drc=lambda path: DrcResult(0, 0, 0)))
+        report = validator.validate(self.dsn, self.plan, ())
+        self.mutate([Item("preview-a"), Item("preview-b")], temporary=True)
+        self.safety.factory.copper = lambda items, board: [Item(item.id) for item in items]
+        self.board.events.clear()
+        return lambda: SafeBoardWriter(self.safety, validator).apply(self.dsn, self.plan, report)
+
+    def test_one_undo_after_approval_restores_neither_copper_nor_preview(self):
+        approve = self.approval_with_preview()
+        approve()
+        self.assertEqual(len(self.board.items), 2)  # the user's drawing and the copper
+        self.board.undo()
+        self.assertEqual(set(self.board.items), {"user-drawing"})
+
+    def test_failed_preview_removal_never_reaches_the_copper(self):
+        approve = self.approval_with_preview()
+        self.board.fail = "remove"
+        with self.assertRaises(ValidationError):
+            approve()
+        self.assertEqual(set(self.board.items), {"user-drawing", "preview-a", "preview-b"})
+        self.assertEqual(self.board.events.count("begin"), 1)
+        self.assertNotIn("push", self.board.events)
+        self.board.fail = ""
+        approve()  # nothing was applied, so the same approval can be retried
+        self.assertFalse(self.safety.owned)
+
+    def test_uncertain_preview_removal_blocks_the_copper(self):
+        approve = self.approval_with_preview()
+        self.board.fail = "push"
+        with self.assertRaises(UncertainWriteError):
+            approve()
+        self.assertEqual(self.board.events.count("begin"), 1)
+        self.assertNotIn("create", self.board.events)
+        self.assertTrue(self.safety.blocked)
+
+    def test_failed_copper_leaves_the_board_as_before_routing_and_can_be_retried(self):
+        approve = self.approval_with_preview()
+        create, self.board.create_items = self.board.create_items, lambda items: []
+        with self.assertRaises(ValidationError):
+            approve()
+        self.assertEqual(set(self.board.items), {"user-drawing"})
+        self.assertFalse(self.safety.blocked)
+        self.board.create_items = create
+        approve()
+        self.board.undo()
+        self.assertEqual(set(self.board.items), {"user-drawing"})
+
+    def test_edit_between_preview_removal_and_copper_refuses_the_copper(self):
+        approve = self.approval_with_preview()
+        push = self.board.push_commit
+        def push_then_edit(commit, message):
+            push(commit, message)
+            self.board.source = BOARD.replace("20 20", "24 20")
+        self.board.push_commit = push_then_edit
+        with self.assertRaisesRegex(ValidationError, "changed after routing validation"):
+            approve()
+        self.assertNotIn("create", self.board.events)
+        self.assertIn("24 20", self.board.source)
+        self.assertEqual(set(self.board.items), {"user-drawing"})
 
     def test_board_changes_after_validation_refuse_but_cleanup_preserves_edits(self):
         validator = SafeCandidateValidator(self.safety, SimpleNamespace(drc=lambda path: DrcResult(0, 0, 0)))
@@ -593,7 +661,7 @@ class SafetyTests(unittest.TestCase):
         self.safety.factory.copper = lambda items, board: [Item(item.id) for item in items]
         self.board.events.clear()
         SafeBoardWriter(self.safety, validator).apply(self.dsn, self.plan, report)
-        self.assertEqual(self.board.events.count("push"), 1)
+        self.assertEqual(self.board.events.count("push"), 2)  # preview removal, then copper
         self.assertFalse(self.safety.owned)
         # An edit between preview and validation is visible as a different snapshot.
         snapshot = self.safety.show_preview(self.dsn, self.plan)
