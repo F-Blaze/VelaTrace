@@ -1,5 +1,9 @@
 # Beta rules on held-out boards (2026-12)
 
+> **Update, 2026-12-22:** `decoupling.missing` is back in `BETA_RULES`. A later held-out round, on the released 0.2.0
+> code, did not confirm round D's result. That round is not part of this page; its results will be published
+> separately. The text below is kept as written at the time.
+
 Question: can `decoupling.missing`, `i2c.pullup.missing`, `net.single_pin`, `pin.input_floating` and
 `connector.usbc_cc_missing` leave `BETA_RULES`? The bar set before measuring: **at least 80% precision on boards
 the rules were not tuned on, with at least 20 ruled findings**. Result after nine held-out measurements: **`decoupling.missing` passes in round D (92 / 107 = 86%) and leaves
