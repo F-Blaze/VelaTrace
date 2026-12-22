@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
+  80% bar. Its findings still show as Info notes, now tagged "beta", and **Setup → Hide beta checks**
+  hides them. What the check reports has not changed.
+
 ## 0.2.0 (unreleased, draft)
 
 First stable version. VelaTrace is no longer marked alpha: the version is a plain 0.2.0, and the

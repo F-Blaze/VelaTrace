@@ -620,17 +620,18 @@ class UiTests(unittest.TestCase):
         note = "beta notes hidden (Setup → Hide beta checks is on)"
         self.assertEqual(self.window.hidden_experimental, 0)  # shown by default
         self.assertFalse([text for text in texts() if "beta notes hidden" in text])
-        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 1)  # decoupling.missing is stable
+        self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 2)
         beta = [card for card in self.window.finding_cards if card.finding.rule in EXPERIMENTAL_RULES]
-        self.assertEqual(beta[0].beta.text(), "beta")  # tagged on the card
+        self.assertIn("decoupling.missing", [card.finding.rule for card in beta])
+        self.assertEqual([card.beta.text() for card in beta], ["beta", "beta"])  # tagged on the card
         self.assertFalse([card for card in self.window.finding_cards
                           if card.finding.rule not in BETA_RULES and hasattr(card, "beta")])
         self.window.settings.hide_experimental = True  # a re-check with the box ticked hides them
         self.window.findings = self.window.check_design(self.window.audit_snapshot)
         self.window.render_cards()
         QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self.assertEqual(self.window.hidden_experimental, 1)
-        self.assertIn(experimental_note(1), texts())
+        self.assertEqual(self.window.hidden_experimental, 2)
+        self.assertIn(experimental_note(2), texts())
         self.assertEqual(sum(card.finding.rule in EXPERIMENTAL_RULES for card in self.window.finding_cards), 0)
         # Default off, saved, restored, and offered as a checkbox in Setup.
         self.assertFalse(Settings().hide_experimental)
