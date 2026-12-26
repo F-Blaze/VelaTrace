@@ -20,6 +20,9 @@
 - A schematic or netlist where several parts use the same reference is still refused, but the message
   now names those references and says what to do. Before, it said "Netlist contains duplicate or
   conflicting pin membership."
+- **Check design** on an open board now says why it stops instead of "Design needs uniquely referenced
+  components.": it names references used by several parts and says what to do on a panel, counts parts
+  without a reference, or says that no part is connected to a net.
 - Findings no longer show an empty pin number for an unnumbered pad or pin.
 
 ## 0.2.0 (unreleased, draft)
