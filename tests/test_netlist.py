@@ -73,6 +73,42 @@ def test_repeated_pad_on_real_and_unconnected_net_prefers_real_net(tmp_path, ord
     assert "unconnected-(SW1-Pad1)" not in snap.connectivity()
 
 
+_TWO_NETS = "".join(f'<net name="{net}"><node ref="R3" pin="1"/><node ref="C10" pin="1"/><node ref="C2" pin="1"/></net>'
+                    for net in "AB")
+
+
+def test_shared_references_are_named_when_a_design_is_refused(tmp_path):
+    # KiCad lists parts on different sheets twice, and parts on one sheet as a single merged part.
+    with pytest.raises(ValidationError) as twice:
+        _netlist(tmp_path, _TWO_NETS, ("R3", "C10", "C2") * 2)
+    assert str(twice.value) == ("Several parts use the same reference (C2, C10, R3). Give each part its own reference in "
+                                "the schematic, then try again.")
+    with pytest.raises(ValidationError, match=r"\(C2, C10, R3\).*used only once, its symbol repeats a pin number"):
+        _netlist(tmp_path, _TWO_NETS, ("R3", "C10", "C2"))
+
+
+def test_shared_reference_without_a_pin_conflict_is_refused_too(tmp_path):
+    nets = '<net name="A"><node ref="R1" pin="1"/></net><net name="B"><node ref="R1" pin="2"/></net>'
+    with pytest.raises(ValidationError, match=r"same reference \(R1\)"):
+        _netlist(tmp_path, nets, ("R1", "R1"))
+
+
+def test_unannotated_parts_keep_their_own_message_unless_others_share_a_reference(tmp_path):
+    def nets(*refs):
+        return "".join(f'<net name="{net}">' + "".join(f'<node ref="{ref}" pin="1"/>' for ref in refs) + "</net>" for net in "AB")
+    with pytest.raises(ValidationError, match=r"unannotated parts \(R\?\)"):
+        _netlist(tmp_path, nets("R?"), ("R?",))
+    with pytest.raises(ValidationError, match=r"same reference \(C1, R\?\)"):
+        _netlist(tmp_path, nets("R?", "C1"), ("R?", "C1", "C1"))
+
+
+def test_long_lists_of_shared_references_are_cut(tmp_path):
+    refs = tuple(f"R{i}" for i in range(1, 10))
+    nets = "".join(f'<net name="{net}">' + "".join(f'<node ref="{ref}" pin="1"/>' for ref in refs) + "</net>" for net in "AB")
+    with pytest.raises(ValidationError, match=r"\(R1, R2, R3, R4, R5, R6, …\)"):
+        _netlist(tmp_path, nets, refs * 2)
+
+
 def test_pad_on_two_real_nets_is_still_rejected(tmp_path):
     with pytest.raises(ValidationError):
         _netlist(tmp_path, '<net name="A"><node ref="U1" pin="1"/></net><net name="B"><node ref="U1" pin="1"/></net>')

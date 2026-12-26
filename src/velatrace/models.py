@@ -30,6 +30,22 @@ class Pin:
         """The schematic flags this pin as intentionally unconnected (pin type or NC flag)."""
         return "no_connect" in self.electrical_type
 
+    @property
+    def undercounted(self) -> bool:
+        """A schematic pin drawn without a number. KiCad's netlist lists only one such pin per part and net and
+        drops the others, so the part may have more pins on this net than the snapshot shows: never call the pin
+        open, alone or undriven. Unnumbered board pads (they have a position) are all listed."""
+        return not self.number and self.position_mm is None
+
+    @property
+    def label(self) -> str:
+        return f"pin {self.number}" if self.number else "unnumbered pin"
+
+    @property
+    def shown(self) -> str:
+        """Name, else number, for lists of pins in a finding; never empty."""
+        return self.name or self.number or "unnumbered"
+
 
 @dataclass(frozen=True)
 class Component:

@@ -889,7 +889,7 @@ def check_nonstandard_value(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         mantissa = bom._mantissa(parsed.value)
         # Potentiometers and trimmers come in 1-2-5 steps (5k, 50k): standard for them.
-        pot = len(comp.pins) >= 3 or re.search(r"(?i)POT|TRIM", f"{comp.footprint} {comp.fields.get('lib_id', '')}")
+        pot = len(comp.pins) >= 3 or any(pin.undercounted for pin in comp.pins) or re.search(r"(?i)POT|TRIM", f"{comp.footprint} {comp.fields.get('lib_id', '')}")
         if mantissa in _E_SERIES or (pot and mantissa == 5):
             continue
         orderable = (_decode_mpn(text, "resistor") for _, text in _text_fields(comp, bom._MPN_FIELDS))
@@ -965,7 +965,8 @@ def check_pinout_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
     footprint, whose pads are 1=B, 2=E, 3=C: the transistor is fitted with its pins swapped."""
     groups: dict[tuple[str, str], list[str]] = {}
     for comp in snapshot.components:
-        if comp.dnp or ar.part_kind(comp) != "transistor" or len(comp.pins) != 3 or not _SOT23.search(comp.footprint):
+        if comp.dnp or ar.part_kind(comp) != "transistor" or len(comp.pins) != 3 or not _SOT23.search(comp.footprint)\
+                or not all(pin.number for pin in comp.pins):
             continue
         names = {pin.number: re.sub(r"[~{}\s]", "", pin.name.upper())[:1] for pin in comp.pins}
         if set(names.values()) == {"B", "E", "C"} and names != _SOT23_BJT:

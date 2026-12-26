@@ -13,6 +13,17 @@ class _NoDeclarations(ET.TreeBuilder):
         raise ValidationError("Netlist includes unsupported XML declarations.")
 
 
+def _shared_references(shared: dict[str, None], listed_once: bool) -> ValidationError:
+    if all(ref.endswith("?") for ref in shared):
+        return ValidationError(
+            f"Schematic has unannotated parts ({next(iter(shared))}); annotate it and export the netlist again.")
+    refs = [ref[:40] for ref in sorted(shared, key=lambda ref: (ref.rstrip("0123456789"), len(ref), ref))]
+    return ValidationError(
+        f"Several parts use the same reference ({', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}). "
+        "Give each part its own reference in the schematic, then try again."
+        + (" If a reference is used only once, its symbol repeats a pin number." if listed_once else ""))
+
+
 def read_xml_netlist(path: Path) -> DesignSnapshot:
     if path.stat().st_size > 25_000_000:
         raise ValidationError("Netlist is too large.")
@@ -30,35 +41,45 @@ def read_xml_netlist(path: Path) -> DesignSnapshot:
     # in the file follows that form, so a real pin called "IO_1" from older exports survives.
     named = [(node.get("pinfunction", ""), node.get("pin", "")) for _, node in nodes if node.get("pinfunction")]
     suffixed = bool(named) and all(func.endswith("_" + number) for func, number in named)
-    pins: dict[tuple[str, str], Pin] = {}
+    pins: dict[tuple, Pin] = {}
+    unannotated: dict[tuple[str, str], str] = {}
+    shared: dict[str, None] = {}  # one reference on several parts: a pin does not say which part it is on
     for name, node in nodes:
         if not name:
             raise ValidationError("Netlist contains a net without a name.")
-        key = (node.get("ref", ""), node.get("pin", ""))
-        if not all(key):
-            raise ValidationError("Netlist contains a node without a reference or pin number.")
+        ref, number = node.get("ref", ""), node.get("pin")
+        if not ref or number is None:
+            raise ValidationError("Netlist contains a node without a reference or pin attribute.")
         func = node.get("pinfunction", "")
         if suffixed and func:
-            func = func[:-len(key[1]) - 1]
+            func = func[:-len(number) - 1]
+        # A symbol pin drawn without a number (pin="") has no identity to compare, so each one stays a pin of its own.
+        key = (ref, number) if number else (ref, "", len(pins))
+        if not number and ref.endswith("?") and unannotated.setdefault((ref, func), name) != name:
+            # The same pin of "U?" on two nets: probably several parts, which only the pin numbers would show.
+            shared[ref] = None
         if key in pins:
             # Repeated pad numbers (e.g. a 4-pad switch numbered 1,1,2,2): one pad wired, the
             # twin left on KiCad's "unconnected-(...)" net. The real net wins.
             if name.startswith("unconnected-("):
                 continue
             if not pins[key].net.startswith("unconnected-("):
-                if key[0].endswith("?"):
-                    raise ValidationError(f"Schematic has unannotated parts ({key[0]}); annotate it and export the netlist again.")
-                raise ValidationError("Netlist contains duplicate or conflicting pin membership.")
-        pins[key] = Pin(key[1], name, func, node.get("pintype", ""))
+                shared[ref] = None
+                continue
+        pins[key] = Pin(number, name, func, node.get("pintype", ""))
     by_ref: dict[str, list[Pin]] = {}
-    for (ref, _), pin in pins.items():
-        by_ref.setdefault(ref, []).append(pin)
+    for key, pin in pins.items():
+        by_ref.setdefault(key[0], []).append(pin)
     components = []
     references: set[str] = set()
+    twice: set[str] = set()
     for comp in root.findall("./components/comp"):
         ref = comp.get("ref", "")
-        if not ref or ref in references:
-            raise ValidationError("Netlist contains missing or duplicate component references.")
+        if not ref:
+            raise ValidationError("Netlist contains a component without a reference.")
+        if ref in references:
+            twice.add(ref)
+            continue
         references.add(ref)
         fields = {item.get("name", ""): item.text or "" for item in comp.findall("./fields/field")}
         source = comp.find("libsource")  # the symbol this part was placed from, e.g. Device:R_Small
@@ -69,6 +90,8 @@ def read_xml_netlist(path: Path) -> DesignSnapshot:
         components.append(Component(ref, comp.findtext("value", ""), comp.findtext("footprint", ""),
                                     tuple(by_ref.get(ref, ())), fields,
                                     dnp=comp.find("./property[@name='dnp']") is not None))
+    if shared or twice:
+        raise _shared_references(shared | dict.fromkeys(sorted(twice)), listed_once=bool(shared.keys() - twice))
     if set(by_ref) - references:
         raise ValidationError("Netlist connectivity refers to unknown components.")
     return DesignSnapshot(tuple(components), "kicad-xml-netlist", path)

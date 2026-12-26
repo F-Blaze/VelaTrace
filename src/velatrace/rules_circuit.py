@@ -500,7 +500,7 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
         if net in design.grounds or net in design.supplies or len(nodes) != 2:
             continue
         (a, pa), (b, pb) = nodes
-        if a is b:
+        if a is b or pa.undercounted or pb.undercounted:
             continue
         for (drv, out), (rcv, inp) in (((a, pa), (b, pb)), ((b, pb), (a, pa))):
             if (_base_type(out) != "output" or _base_type(inp) not in {"input", "bidirectional"} or drv.dnp
@@ -520,8 +520,8 @@ def check_level_mismatch(snapshot: DesignSnapshot) -> list[Finding]:
                 f"{drv.reference} ({_volts(rail_voltage(supply))} logic) drives {rcv.reference} "
                 f"({_volts(rail_voltage(logic))} only) directly",
                 (drv.reference, rcv.reference), (net,),
-                f"{drv.reference} {out.name or out.number} is a push-pull output powered from {supply} "
-                f"({_volts(rail_voltage(supply))}) and is wired straight to {rcv.reference} {inp.name or inp.number}, "
+                f"{drv.reference} {out.shown} is a push-pull output powered from {supply} "
+                f"({_volts(rail_voltage(supply))}) and is wired straight to {rcv.reference} {inp.shown}, "
                 f"which runs from {logic} ({_volts(rail_voltage(logic))}) and is not 5 V tolerant; nothing else is on "
                 f"{net}.",
                 "Add a level shifter or a resistor divider, or power the driver from 3.3 V."))
@@ -621,7 +621,7 @@ def _gpio_on(design: _Design, net: str, exclude: Component) -> tuple[Component, 
     if len(others) != 1:
         return None
     comp, pin = others[0]
-    if (design.kind[comp.reference] not in {"ic", "module"} or _base_type(pin) != "bidirectional"
+    if (design.kind[comp.reference] not in {"ic", "module"} or pin.undercounted or _base_type(pin) != "bidirectional"
             or _GATE_DRIVER.search(_texts(comp))):
         return None
     return comp, pin
@@ -665,7 +665,7 @@ def check_gate_pulldown_missing(snapshot: DesignSnapshot) -> list[Finding]:
             f"{q.reference} gate has no pull-down",
             (q.reference, mcu.reference), (gate,),
             f"{q.reference} switches its load to ground (source on {source}) and its gate is driven only by "
-            f"{mcu.reference} {pin.name or pin.number}{via}, with no resistor from the gate to ground; while "
+            f"{mcu.reference} {pin.shown}{via}, with no resistor from the gate to ground; while "
             f"{mcu.reference} resets or is unpowered the pin floats and the load can switch on.",
             "Add a 10 kΩ-100 kΩ resistor from the gate to ground, on the MOSFET side of any series resistor."))
     return findings
@@ -728,7 +728,7 @@ def _pin_level(design: _Design, comp: Component, pattern: str, states: int, sda:
         level = _HIGH
     else:
         return None
-    return level, pins[0].name or pins[0].number, net
+    return level, pins[0].shown, net
 
 
 def _i2c_device(design: _Design, comp: Component):

@@ -501,7 +501,7 @@ def check_uart_tx_to_tx(snapshot: DesignSnapshot) -> list[Finding]:
                 continue
             # Two receivers on one transmitter are normal: only call RX-RX when nothing else could drive the net.
             if direction == "RX" and any(
-                    design.kind[comp.reference] not in _PASSIVE_KINDS and (comp, pin) not in pins
+                    design.kind[comp.reference] not in _PASSIVE_KINDS and ((comp, pin) not in pins or pin.undercounted)
                     for comp, pin in nodes):
                 continue
             key = {(comp.reference, pin.number) for comp, pin in pins}

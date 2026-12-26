@@ -363,6 +363,7 @@ def classify_roles(snapshot: DesignSnapshot, found: Iterable[Passive]) -> dict[s
     graph = snapshot.connectivity()
     pin_names = {(comp.reference, pin.number): pin.name for comp in snapshot.components
                  for pin in comp.pins}
+    unsure = {pin.net for comp in snapshot.components for pin in comp.pins if pin.undercounted}
     roles = {}
     for passive in found:
         nets = [pin.net for pin in passive.component.pins]
@@ -386,7 +387,7 @@ def classify_roles(snapshot: DesignSnapshot, found: Iterable[Passive]) -> dict[s
         rail = rails[0]
         signal = nets[1] if nets[0] == rail else nets[0]
         peers = [node for node in graph.get(signal, ()) if node[0] != passive.ref]
-        if (not peers or _precision_name(base_net(signal))
+        if (not peers or signal in unsure or _precision_name(base_net(signal))
                 or (_mantissa(parsed.value) not in _E24 and not _pull_signal_name(base_net(signal)))
                 or any(not _PULL_PEER_RE.fullmatch(ref) for ref, _ in peers)
                 or any(_precision_name(pin_names.get(node, "")) for node in peers

@@ -11,6 +11,16 @@
 - One Undo after **Approve and apply copper** now returns the board to how it was before **Route
   board**. Before, it removed the copper but drew the dashed preview lines again, and saving kept
   them in the board file.
+- **Check design** now loads a schematic or netlist whose symbols have pins without a number. Before,
+  one such pin refused the whole design ("Netlist contains a node without a reference or pin
+  number."). KiCad's netlist can leave some of these pins out, so checks for open, single or undriven
+  pins skip them and a note names the parts.
+- Routing still refuses a board whose schematic has such pins, now with a message that names the
+  parts and says to number the pins.
+- A schematic or netlist where several parts use the same reference is still refused, but the message
+  now names those references and says what to do. Before, it said "Netlist contains duplicate or
+  conflicting pin membership."
+- Findings no longer show an empty pin number for an unnumbered pad or pin.
 
 ## 0.2.0 (unreleased, draft)
 

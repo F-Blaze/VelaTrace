@@ -91,7 +91,7 @@ def _alone(design: _Design, pin: Pin, ic: Component) -> bool:
 
 
 def _names(pins: list[Pin]) -> str:
-    return ", ".join(sorted({pin.name or pin.number for pin in pins}))
+    return ", ".join(sorted({pin.shown for pin in pins}))
 
 
 # --- power.vcap_missing -----------------------------------------------------------------------
@@ -333,8 +333,11 @@ def check_exposed_pad_floating(snapshot: DesignSnapshot) -> list[Finding]:
         flagged = []
         for pin, named_ground in _exposed_pads(ic):
             if pin.no_connect:
-                if _EP_MUST_GROUND.search(ic.value.upper()) and (not pin.net or _alone(design, pin, ic)):
+                if _EP_MUST_GROUND.search(ic.value.upper()) and not pin.undercounted and (
+                        not pin.net or _alone(design, pin, ic)):
                     flagged.append(pin)
+                continue
+            if pin.undercounted and _alone(design, pin, ic):
                 continue
             if not pin.net or _alone(design, pin, ic):
                 open_pads.append(pin)
@@ -383,7 +386,7 @@ def check_rtc_vbat_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
         if ic.dnp or not match:
             continue
         pins = [pin for pin in ic.pins if _RTC_BACKUP_PIN.fullmatch(_name(pin))]
-        if not pins or any(pin.net and not pin.net.startswith("unconnected-(") and not pin.no_connect
+        if not pins or any(pin.undercounted or pin.net and not pin.net.startswith("unconnected-(") and not pin.no_connect
                            for pin in pins):
             continue
         pin = pins[0]
