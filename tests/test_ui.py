@@ -339,6 +339,32 @@ class UiTests(unittest.TestCase):
         self.assertIn("Approve and apply copper", summary)
         self.assertRegex(summary, r"Routing \d+\.\ds; preview \d+\.\ds; DRC \d+\.\ds")
 
+    def test_nothing_looks_finished_or_good_before_drc_says_so(self):
+        from velatrace.routing import ValidationReport, plan_digest
+        def answer(violations, unconnected):
+            return lambda dsn, plan, _: ValidationReport(plan_digest(plan), violations, unconnected, routed_connections=9 - unconnected,
+                                                         total_connections=9, board_digest=dsn.ticket.board_digest)
+        for violations, unconnected, state, text in ((0, 0, "done", "KiCad DRC passed. Not on your board until you approve."),
+                                                     (3, 0, "error", "Blocked: 3 DRC errors"), (1, 0, "error", "Blocked: 1 DRC error"),
+                                                     (0, 5, "error", "Incomplete: 5 connections missing")):
+            with self.subTest(text=text):
+                *_, release = self.start_route(answer(violations, unconnected))
+                self.assertEqual(self.window.loader.state, "working")  # the preview is drawn, DRC has not answered
+                release.set()
+                self.wait_drc()
+                self.assertEqual(self.window.loader.state, state)
+                self.assertEqual(self.window.status.text(), text)
+
+    def test_the_loader_stops_when_a_route_is_rejected_during_drc(self):
+        *_, release = self.start_route()
+        self.window.reason.setText("too long")
+        self.window.reject_button.click()
+        self.wait_idle()
+        self.assertNotEqual(self.window.loader.state, "working")
+        release.set()
+        self.wait_drc()
+        self.assertNotIn(self.window.loader.state, ("working", "done"))
+
     def test_every_router_choice_waits_for_drc_and_approve_before_writing(self):
         from velatrace.freerouting import Freerouting
         from velatrace.routing import RoutingStage
@@ -929,6 +955,30 @@ class SetupUsabilityTests(unittest.TestCase):
             window.load_design()
             self.settle(window)
         return calls, reader
+
+    def test_a_failed_check_never_leaves_old_results_looking_current(self):
+        from velatrace import ui
+        window = self.launch()
+        offline = patch.object(ui.KiCadReader, "connect", side_effect=ui.ValidationError("KiCad is closed"))
+        with offline:
+            window.load_design()
+            self.settle(window)
+        self.assertEqual((window.empty.title, window.empty.text), ("Could not check the design", "KiCad is closed"))
+        self.assertTrue(window.stale_note.isHidden())
+        self.open_board_audit(window)
+        self.assertEqual(window.loader.state, "idle")  # a finished check says nothing good about the board
+        summary = window.totals.text()
+        with offline:
+            window.load_design()
+            self.settle(window)
+        window.reset_ai()  # redrawing the results must not bring the old summary back
+        self.assertEqual(window.totals.text(), "This check failed")
+        self.assertIn("KiCad is closed", window.stale_note.text())
+        self.assertIn("earlier check", window.stale_note.text())
+        self.assertFalse(window.stale_note.isHidden())
+        self.open_board_audit(window)
+        self.assertTrue(window.stale_note.isHidden())
+        self.assertEqual(window.totals.text(), summary)
 
     def test_repeated_references_on_an_open_board_are_explained_in_full(self):
         from velatrace import ui

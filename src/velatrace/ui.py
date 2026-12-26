@@ -63,7 +63,7 @@ from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, Shimmer
 from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader, StarButton
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
-from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
+from .ui_style import INKS, SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
 
 BUCKET_COLORS = {"critical": "#F87171", "important": "#FBBF24",
                  "nice-to-have": "#60A5FA", "redundant": "#67E8F9"}
@@ -82,13 +82,13 @@ def theme_tokens(dark: bool) -> dict:
     stay-on-top windows (VelaTrace stays above KiCad), and dark Acrylic renders
     as near-opaque grey. Popups and dialogs stay solid for legibility."""
     if dark:
-        tokens = dict(fg="#EEF4FA", muted="#9DB7CC", disabled="rgba(157,183,204,170)", solid="#101826", rim="rgba(255,255,255,36)",
+        tokens = dict(error=INKS["error"][0], fg="#EEF4FA", muted="#9DB7CC", disabled="rgba(157,183,204,170)", solid="#101826", rim="rgba(255,255,255,36)",
                       edge="rgba(255,255,255,36)", focus="#2DD4BF", accent_soft="rgba(45,212,191,56)",
                       shadow="rgba(0,0,0,110)", card="rgba(255,255,255,18)", card_hover="rgba(255,255,255,28)",
                       field="rgba(255,255,255,14)",
                       frost="qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #16213A, stop:1 #0A0F1A)")
     else:
-        tokens = dict(fg="#0F1B2A", muted="#46627B", disabled="rgba(70,98,123,170)", solid="#F4F8FA", rim="rgba(15,27,42,40)",
+        tokens = dict(error=INKS["error"][1], fg="#0F1B2A", muted="#46627B", disabled="rgba(70,98,123,170)", solid="#F4F8FA", rim="rgba(15,27,42,40)",
                       edge="rgba(15,27,42,48)", focus=ACCENT, accent_soft="rgba(15,118,110,46)",
                       shadow="rgba(15,27,42,60)", card="rgba(255,255,255,150)", card_hover="rgba(255,255,255,200)",
                       field="rgba(255,255,255,170)",
@@ -104,7 +104,7 @@ def glass_stylesheet(t: dict) -> str:
         QDialog, QMessageBox {{background:{t['frost']}}}
         QLabel#muted {{color:{t['muted']}}}
         QLabel#title {{font-size:20px; font-weight:700; color:{t['fg']}}}
-        QLabel#error {{color:#D45A67}}
+        QLabel#error {{color:{t['error']}}}
         QScrollArea {{border:0}}
         QTextEdit > QWidget {{background:transparent}}
         QLabel:disabled {{color:{t['disabled']}}}
@@ -600,6 +600,19 @@ class ConstraintsDialog(QDialog):
             self.owner.show_error(str(exc))
 
 
+def drc_verdict(stage, report):
+    """One line on what KiCad DRC said about a preview; only a complete route without violations sounds good."""
+    def count(number, noun):
+        return f"{number} {noun}" + ("" if number == 1 else "s")
+    if stage == RoutingStage.PREVIEW and report.drc_violations == 0:
+        return "KiCad DRC passed. Not on your board until you approve."
+    if stage == RoutingStage.PREVIEW and report.drc_violations:
+        return "Blocked: " + count(report.drc_violations, "DRC error")
+    if report.unconnected_count:
+        return "Incomplete: " + count(report.unconnected_count, "connection") + " missing"
+    return "Blocked: KiCad could not confirm this route."
+
+
 READY_STEP = "Pick a source, then Check design."
 EXPLAIN = "Explain with AI"
 
@@ -636,6 +649,7 @@ class MainWindow(QMainWindow):
         # The audit's own design read; self.snapshot belongs to routing.
         self.audit_snapshot: DesignSnapshot | None = None
         self.findings: list[Finding] = []
+        self._stale = False  # the newest check failed: the results on screen are an earlier one's
         self.heavy_findings: list[Finding] | None = None  # None until "Run heavy checks" has run
         self.worker = None
         self.executor = Worker(self)
@@ -655,6 +669,7 @@ class MainWindow(QMainWindow):
         self.drc_executor.result.connect(self.drc_finished)
         self.drc_executor.start()
         self._drc_pending = 0
+        self._confirmed = False  # the running job proved something good (router works, copper applied): green check
         self._cancel = None  # threading.Event of the running Route board click
         self._dsn_folder = None  # private copy of the last exported board and DSN
         self._preflight_notes = []
@@ -746,6 +761,11 @@ class MainWindow(QMainWindow):
         audit_layout.addLayout(source)
         self.audit_step = label(READY_STEP, muted=True)
         audit_layout.addWidget(self.audit_step)
+        self.stale_note = InlineHint()   # after a failed check, older results never pass for this one's
+        self.stale_note.tone = "error"
+        self.stale_note.setObjectName("")  # full-strength text: this one must be read
+        self.stale_note.hide()
+        audit_layout.addWidget(self.stale_note)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.card_container = QWidget()
@@ -980,7 +1000,7 @@ class MainWindow(QMainWindow):
     def show_error(self, message, details=""):
         self.status.setText("Stopped: " + message)
         self.status.setToolTip(details)
-        self.status.setStyleSheet("color:#D45A67")
+        self.status.setStyleSheet(f"color:{self._tokens['error']}")
 
     def refresh_actions(self):
         busy = self.worker is not None
@@ -1076,6 +1096,7 @@ class MainWindow(QMainWindow):
             return download_catalogue(self.config_dir)
         def success(_):
             self.parts_button.setText("Update JLCPCB parts")
+            self._confirmed = True
             self.status.setText("Parts list updated.")
             if getattr(self, "audit_snapshot", None) is not None:
                 self.findings = self.check_design(self.audit_snapshot)
@@ -1096,6 +1117,7 @@ class MainWindow(QMainWindow):
         self.worker = self.executor
         self._success = success
         self._failure = failure
+        self._confirmed = False
         self.refresh_actions()
         self.executor.jobs.put(operation)
 
@@ -1136,7 +1158,8 @@ class MainWindow(QMainWindow):
     def work_finished(self):
         self.work_timer.stop()
         self.status.stop()
-        self.loader.finish()
+        if not (self._drc_pending and self.routing is not None and self.routing.stage == RoutingStage.VALIDATING):
+            self.loader.finish(self._confirmed or None)  # else: a preview is no result until KiCad DRC has answered
         self._work_started = None
         self.worker = None
         if not self.status.styleSheet():
@@ -1374,6 +1397,7 @@ class MainWindow(QMainWindow):
             if after:
                 after()
             self.refresh_router_select(fallback)
+            self._confirmed = not fallback
             self.status.setText(f"{fallback}. Using {ROUTERS[key][0]}." if fallback else f"{ROUTERS[key][0]} ready.")
         self.ready = False
         self.run_work("Checking router", operation, success)
@@ -1440,8 +1464,33 @@ class MainWindow(QMainWindow):
         self.render_cards()
 
     def show_findings_summary(self):
-        self.totals.setText(summarize(self.findings + (self.heavy_findings or [])) if self.audit_snapshot else "")
+        self.totals.setText("" if self.audit_snapshot is None else "This check failed" if self._stale else
+                            summarize(self.findings + (self.heavy_findings or [])))
         self.totals.setVisible(self.audit_snapshot is not None)
+
+    def check_started(self):
+        self.empty.say("Checking…", "Reading the design and running the built-in checks on this computer.")
+
+    def check_failed(self, message):
+        """Say why where the results are, and mark results of an earlier check as old."""
+        if self.audit_snapshot is None:
+            self.empty.say("Could not check the design", message, "error")
+            return
+        self._stale = True
+        self.stale_note.setText(f"{message}\nThe results below are from an earlier check and may be out of date.")
+        self.stale_note.show()
+        self.show_findings_summary()
+
+    def heavy_failed(self, message):
+        """The light results still stand; only heavy results from an earlier run are old."""
+        if self.heavy_findings is not None:
+            self.stale_note.setText(f"{message}\nThe heavy results below are from an earlier run and may be out of date.")
+            self.stale_note.show()
+
+    def results_current(self):
+        self._stale = False
+        self.stale_note.hide()
+        self.empty.say()
 
     def load_design(self):
         """Read connectivity and run the local checks. No provider, key or consent."""
@@ -1482,8 +1531,11 @@ class MainWindow(QMainWindow):
             self.audit_step.setText(f"{count} parts checked" + (" · saved file" if choice else ""))
             self.audit_step.setToolTip("Checked on this computer; nothing was sent."
                                        + (" Unsaved edits are not included." if choice else ""))
+            self.results_current()
             self.reset_ai()
-        self.run_work("Checking design", operation, success)
+            self.status.setText("Check finished.")
+        self.check_started()
+        self.run_work("Checking design", operation, success, self.check_failed)
 
     @Slot(object)
     def run_on_ui(self, job):
@@ -1607,11 +1659,13 @@ class MainWindow(QMainWindow):
                              providers=providers)
         def success(value):
             self.heavy_findings = value
+            if not self._stale:
+                self.stale_note.hide()
             self.show_findings_summary()
             self.render_cards()
             if lookup is not None:
                 self.status.setText(lookup.summary)
-        self.run_work("Running heavy checks", operation, success)
+        self.run_work("Running heavy checks", operation, success, self.heavy_failed)
 
     def restart_audit(self):
         def operation(_):
@@ -1622,6 +1676,7 @@ class MainWindow(QMainWindow):
             self.hidden_experimental = 0
             self.audit_step.setText(READY_STEP)
             self.audit_step.setToolTip("")
+            self.results_current()
             self.reset_ai()
         self.run_work("Resetting", operation, done)
 
@@ -2051,12 +2106,15 @@ class MainWindow(QMainWindow):
         session, plan, generation, report, error = value
         # A reroute, rejection, mode or input change bumps the generation: discard.
         if session is not self.routing or not session.accept(plan, report, generation):
+            if self.worker is None and not self._drc_pending:
+                self.loader.finish(None)
             return
         if report is None:
             self.preview_shown = False
             self.canvas.plan = None
             self.canvas.update()
             message = "DRC could not validate this route: " + error
+            self.loader.finish(False)
             self.show_error(message)
             self.blocking(message, "This route cannot be approved. Generate a new routing preview.")
             self.run_work("Clearing preview", lambda _: self.safety.clear_preview(),
@@ -2070,8 +2128,10 @@ class MainWindow(QMainWindow):
                 self.blocking(session.summary + (" Reject and reroute, or Approve anyway."
                                                  if session.stage == RoutingStage.PREVIEW else " Reject and reroute."),
                               timing + f" Preview only: {self.safety.preview_layer_name} graphics do not change copper.")
+            good = session.stage == RoutingStage.PREVIEW and report.drc_violations == 0
+            self.loader.finish(good)
             if self.worker is None:
-                self.status.setText("DRC finished.")
+                self.status.setText(drc_verdict(session.stage, report))
                 self.status.setToolTip("")
         self.refresh_actions()
 
@@ -2127,6 +2187,7 @@ class MainWindow(QMainWindow):
             self.note(f"Applied {plan.trace_count} copper track segments and {len(plan.vias)} vias "
                 f"on {', '.join(plan.layers_used)} in {elapsed:.1f}s, as one KiCad commit.{override} "
                 "Refresh before further routing, including after Undo.")
+            self._confirmed = not drc_override
             self.status.setText("Copper applied. Press B to refill any copper pours, review, then save in KiCad (Undo reverts it).")
         def failed(message):
             self.blocking("Copper application was not confirmed; check KiCad before retrying. " + message,

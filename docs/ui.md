@@ -33,6 +33,11 @@ apply, and incomplete routes or unknown DRC still refuse. The override and the
 blocking issues are written to that commit's `intent.json` and `completion.json`,
 and the result line says the route was applied despite DRC errors.
 
+The mark beside the status line turns into a green check only when something was confirmed: the router
+works, DRC passed, copper was applied without an override. It keeps working while DRC runs, ends in a
+red cross on an error or a blocked route, and just disappears after a design check. After a failed
+check, older results stay visible under a note that says why the check failed and that they are old.
+
 The status shows the current stage and its elapsed seconds: **Exporting the board
 to DSN** → **Routing · round N: K nets in conflict** (Vela-routing's progress lines;
 **Cancel routing** stops it) →

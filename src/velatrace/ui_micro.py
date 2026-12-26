@@ -10,7 +10,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen,
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
 
 from .ui_effects import motion_enabled
-from .ui_style import DANGER, _fade, colors
+from .ui_style import DANGER, _fade, colors, ink
 
 TAG = Qt.ItemDataRole.UserRole + 7
 ROW, PAD, SHADOW, RADIUS = 32, 4, 10, 10
@@ -270,8 +270,13 @@ class LatticeLoader(QWidget):
         self._run()
 
     def finish(self, ok=True):
+        """ok: True ends in a check, False in a cross, None just stops (done, but nothing to call good)."""
         if self.state != "working":
             return
+        if ok is None:
+            self.state = "idle"
+            self.tick.stop()
+            return self.hide()
         self.state = "done" if ok else "error"
         self.tick.stop()
         self.update()
@@ -339,6 +344,8 @@ class StarButton(QPushButton):
 class InlineHint(QLabel):
     """Gentle inline note: a softly tinted rounded panel with a small "i" mark; plain QLabel API
     (setText, setVisible), word-wrapped, muted ink."""
+    tone = ""  # a severity name turns the panel into a warning in that colour
+
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self.setObjectName("muted")
@@ -351,16 +358,17 @@ class InlineHint(QLabel):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         panel = QPainterPath()
         panel.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
-        painter.fillPath(panel, _fade(c["focus"], .08))
-        painter.setPen(QPen(_fade(c["focus"], .3), 1))
+        colour = ink(self.tone) if self.tone else c["focus"]
+        painter.fillPath(panel, _fade(colour, .1 if self.tone else .08))
+        painter.setPen(QPen(_fade(colour, .6 if self.tone else .3), 1))
         painter.drawPath(panel)
         mark = QRectF(10, 9, 13, 13)
-        painter.setPen(QPen(c["focus"], 1.2))
+        painter.setPen(QPen(colour, 1.2))
         painter.drawEllipse(mark)
         font = painter.font()
         font.setPixelSize(9)
         font.setBold(True)
         painter.setFont(font)
-        painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "i")
+        painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "!" if self.tone else "i")
         painter.end()
         super().paintEvent(event)

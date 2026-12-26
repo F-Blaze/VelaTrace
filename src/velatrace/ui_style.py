@@ -20,6 +20,9 @@ DEFAULTS = dict(fg="#EEF4FA", muted="#9DB7CC", solid="#101826", edge="rgba(255,2
                 card="rgba(255,255,255,18)", card_hover="rgba(255,255,255,28)", field="rgba(255,255,255,14)",
                 accent_soft="rgba(45,212,191,56)", shadow="rgba(0,0,0,90)")
 DANGER = QColor("#D45A67")
+# Severity text per theme (dark, light), each at least 4.5:1 on the lightest and darkest part of its backdrop.
+INKS = {"error": ("#FF9C9C", "#B42318"), "warning": ("#FBBF24", "#854D0E"), "saving": ("#34D399", "#04674A"),
+        "info": ("#93C5FD", "#1D4ED8")}
 PILL = "#2563EB"  # rubber switch thumb: deep blue, white text on it stays >= 4.5:1
 _OUT, _BACK = QEasingCurve(QEasingCurve.Type.OutCubic), QEasingCurve(QEasingCurve.Type.OutBack)
 S = QStyle.StateFlag
@@ -36,6 +39,12 @@ def qcolor(text):
 
 def colors():
     return _current.c if _current else {key: qcolor(value) for key, value in DEFAULTS.items()}
+
+
+def ink(name):
+    """Readable text colour for a severity on the current theme; any other name is the normal text colour."""
+    c = colors()
+    return QColor(INKS[name][c["fg"].lightness() < 128]) if name in INKS else c["fg"]
 
 
 def system_dark():

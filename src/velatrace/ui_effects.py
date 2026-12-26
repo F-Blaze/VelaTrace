@@ -191,26 +191,30 @@ class EdgeFade(_Overlay):
 
 
 class EmptyState(_Overlay):
-    """Dot grid fading out toward the edges, with one muted line in the middle."""
+    """What to do next, or why there is nothing to show: a title and a few lines."""
+    READY = ("Check a design", "Pick a source above. Findings show up here.")
+    title, text, tone = *READY, ""
+
+    def say(self, title=READY[0], text=READY[1], tone=""):
+        self.title, self.text, self.tone = title, text, tone
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(text)
+        self.update()
+
     def paintEvent(self, event):
-        ratio = self.devicePixelRatioF()
-        image = QImage(self.size() * ratio, QImage.Format.Format_ARGB32_Premultiplied)
-        image.setDevicePixelRatio(ratio)
-        image.fill(Qt.GlobalColor.transparent)
-        dots = QPainter(image)
-        dot = QColor(self.tokens.get("fg", "#EEF4FA"))
-        dot.setAlpha(90)
-        paint_dot_grid(dots, self.rect(), dot)
-        mask = QRadialGradient(QPointF(self.rect().center()), max(self.width(), self.height()) / 2)
-        mask.setColorAt(0, QColor(0, 0, 0, 255))
-        mask.setColorAt(1, QColor(0, 0, 0, 0))
-        dots.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        dots.fillRect(self.rect(), QBrush(mask))
-        dots.end()
+        from .ui_style import colors, ink  # ui_style builds on this module
         painter = QPainter(self)
-        painter.drawImage(0, 0, image)
-        painter.setPen(QColor(self.tokens.get("muted", "#9DB7CC")))
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Findings will appear here after Check design.")
+        area = QRectF(self.rect()).adjusted(40, 0, -40, 0)
+        top, flags = area.center().y() - 20, int(Qt.AlignmentFlag.AlignHCenter) | int(Qt.TextFlag.TextWordWrap)
+        plain, bold = painter.font(), painter.font()
+        bold.setPixelSize(16)
+        bold.setBold(True)
+        painter.setFont(bold)
+        painter.setPen(ink(self.tone))
+        painter.drawText(QRectF(area.left(), top - 24, area.width(), 24), flags, self.title)
+        painter.setFont(plain)
+        painter.setPen(colors()["muted"])
+        painter.drawText(QRectF(area.left(), top + 6, area.width(), area.bottom() - top - 6), flags, self.text)
 
 
 class ShimmerLabel(QLabel):
