@@ -2,11 +2,12 @@
 from it. Motion goes through ui_effects, so set_motion(False) snaps both."""
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QComboBox, QLabel, QWidget
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
 
 from .ui_effects import motion_enabled
 from .ui_style import DANGER, _fade, colors
@@ -314,6 +315,25 @@ class LatticeLoader(QWidget):
             painter.setBrush(_fade(ink, self._alpha(cell)))
             x, y = origin + (cell % 3) * (size + gap), origin + (cell // 3) * (size + gap)
             painter.drawEllipse(QRectF(x, y, size, size))
+
+
+class StarButton(QPushButton):
+    """Icon button with an outline star, sized and inked like the updates bell beside it."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(34, 32)
+        self.setAccessibleName("Star VelaTrace on GitHub (opens your browser)")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)  # VelaStyle draws the glass button
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(colors()["fg"], 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        cx, cy = self.width() / 2, self.height() / 2 + .8  # a star's middle sits above its centre point
+        painter.drawPolygon(QPolygonF([
+            QPointF(cx + radius * math.sin(math.pi * i / 5), cy - radius * math.cos(math.pi * i / 5))
+            for i, radius in enumerate((8, 3.7) * 5)]))
 
 
 class InlineHint(QLabel):
