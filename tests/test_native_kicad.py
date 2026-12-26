@@ -45,6 +45,28 @@ class NativeKiCadTests(unittest.TestCase):
         for suffix, content in original.items():
             self.assertEqual((FIXTURES / ('necessity' + suffix)).read_bytes(), content)
 
+    def test_netlist_lists_one_unnumbered_pin_per_part_and_net(self):
+        """What Pin.undercounted rests on: KiCad drops U1's output B, wired to its input A, from the netlist."""
+        pins = (('input', 'A', ''), ('output', 'B', ''), ('input', 'C', ''), ('input', 'D', '9'))
+        symbol = ''.join(f'(pin {kind} line (at 0 {-5.08 * i:.2f} 0) (length 2.54) (name "{name}") (number "{number}"))'
+                         for i, (kind, name, number) in enumerate(pins))
+        labels = ''.join(f'(label "{net}" (at 101.6 {50.8 + 5.08 * i:.2f} 0))' for i, net in enumerate(('N', 'N', 'M', 'M')))
+        root, part = '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'
+        text = (f'(kicad_sch (version 20231120) (generator "eeschema") (uuid "{root}") (paper "A4") (lib_symbols '
+                f'(symbol "t:X" (in_bom yes) (on_board yes) (property "Reference" "U" (at 0 0 0)) (property "Value" "X" (at 0 0 0)) '
+                f'(symbol "X_1_1" {symbol}))) {labels} (symbol (lib_id "t:X") (at 101.6 50.8 0) (unit 1) (in_bom yes) '
+                f'(on_board yes) (dnp no) (uuid "{part}") (property "Reference" "U1" (at 0 0 0)) (property "Value" "X" (at 0 0 0)) '
+                f'(instances (project "t" (path "/{root}" (reference "U1") (unit 1))))) (sheet_instances (path "/" (page "1"))))')
+        with tempfile.TemporaryDirectory(prefix='velatrace-native-netlist-') as directory:
+            schematic = Path(directory) / 't.kicad_sch'
+            schematic.write_text(text, encoding='utf-8')
+            with patch.dict(os.environ, {'KICAD_CONFIG_HOME': str(Path(directory) / 'config')}):
+                cli = KiCadCli(os.environ['VELATRACE_TEST_KICAD_CLI'])
+                cli.check_startup()
+                (part,) = cli.schematic_snapshot(schematic, saved_confirmed=True).components
+        self.assertEqual({(pin.number, pin.name, pin.net) for pin in part.pins},
+                         {('', 'A', '/N'), ('', 'C', '/M'), ('9', 'D', '/M')})
+
 
 DUMP = '''import json, sys, pcbnew
 b = pcbnew.LoadBoard(sys.argv[1])

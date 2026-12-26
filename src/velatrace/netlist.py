@@ -30,29 +30,35 @@ def read_xml_netlist(path: Path) -> DesignSnapshot:
     # in the file follows that form, so a real pin called "IO_1" from older exports survives.
     named = [(node.get("pinfunction", ""), node.get("pin", "")) for _, node in nodes if node.get("pinfunction")]
     suffixed = bool(named) and all(func.endswith("_" + number) for func, number in named)
-    pins: dict[tuple[str, str], Pin] = {}
+    pins: dict[tuple, Pin] = {}
+    unannotated: dict[tuple[str, str], str] = {}
     for name, node in nodes:
         if not name:
             raise ValidationError("Netlist contains a net without a name.")
-        key = (node.get("ref", ""), node.get("pin", ""))
-        if not all(key):
-            raise ValidationError("Netlist contains a node without a reference or pin number.")
+        ref, number = node.get("ref", ""), node.get("pin")
+        if not ref or number is None:
+            raise ValidationError("Netlist contains a node without a reference or pin attribute.")
         func = node.get("pinfunction", "")
         if suffixed and func:
-            func = func[:-len(key[1]) - 1]
+            func = func[:-len(number) - 1]
+        # A symbol pin drawn without a number (pin="") has no identity to compare, so each one stays a pin of its own.
+        key = (ref, number) if number else (ref, "", len(pins))
+        if not number and ref.endswith("?") and unannotated.setdefault((ref, func), name) != name:
+            # The same pin of "U?" on two nets: probably several parts, which only the pin numbers would show.
+            raise ValidationError(f"Schematic has unannotated parts ({ref}); annotate it and export the netlist again.")
         if key in pins:
             # Repeated pad numbers (e.g. a 4-pad switch numbered 1,1,2,2): one pad wired, the
             # twin left on KiCad's "unconnected-(...)" net. The real net wins.
             if name.startswith("unconnected-("):
                 continue
             if not pins[key].net.startswith("unconnected-("):
-                if key[0].endswith("?"):
-                    raise ValidationError(f"Schematic has unannotated parts ({key[0]}); annotate it and export the netlist again.")
+                if ref.endswith("?"):
+                    raise ValidationError(f"Schematic has unannotated parts ({ref}); annotate it and export the netlist again.")
                 raise ValidationError("Netlist contains duplicate or conflicting pin membership.")
-        pins[key] = Pin(key[1], name, func, node.get("pintype", ""))
+        pins[key] = Pin(number, name, func, node.get("pintype", ""))
     by_ref: dict[str, list[Pin]] = {}
-    for (ref, _), pin in pins.items():
-        by_ref.setdefault(ref, []).append(pin)
+    for key, pin in pins.items():
+        by_ref.setdefault(key[0], []).append(pin)
     components = []
     references: set[str] = set()
     for comp in root.findall("./components/comp"):

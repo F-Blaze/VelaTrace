@@ -339,7 +339,15 @@ class KiCadCli:
                     for path in (schematic, project))
         with self._export_lock:
             if key not in self._exportable:
-                self.schematic_snapshot(schematic, saved_confirmed=True)
+                snapshot = self.schematic_snapshot(schematic, saved_confirmed=True)
+                unnumbered = sorted({comp.reference for comp in snapshot.components
+                                     if any(not pin.number for pin in comp.pins)})
+                if unnumbered:
+                    # A pad is matched to its schematic pin by number, so parity cannot vouch for these pins.
+                    raise ValidationError(
+                        f"Schematic symbols have pins without a number ({', '.join(unnumbered[:5])}"
+                        f"{', ...' if len(unnumbered) > 5 else ''}), so KiCad cannot check the board against the "
+                        "schematic. Number the pins in the Symbol Editor, then route again.")
                 self._exportable.add(key)
 
     def _drc_config_home(self, libraries: frozenset[str]) -> Path:

@@ -272,11 +272,14 @@ def part_kind(comp: Component) -> str:
 def terminals(comp: Component) -> dict[str, str]:
     """Distinct pad number -> net (repeated pads such as a tab collapse to one).
 
-    Unnumbered pads (mechanical/NPTH) are not electrical terminals."""
+    Unnumbered board pads (mechanical/NPTH) are not electrical terminals; schematic pins drawn without a number
+    are, each under a made-up key."""
     result: dict[str, str] = {}
     for pin in comp.pins:
         if pin.number:
             result.setdefault(pin.number, pin.net)
+        elif pin.undercounted:
+            result[f"unnumbered {len(result)}"] = pin.net
     return result
 
 
@@ -349,7 +352,7 @@ def _base_type(pin: Pin) -> str:
 
 
 def _pin_text(pin: Pin) -> str:
-    return f"pin {pin.number}" + (f" ({pin.name})" if pin.name and pin.name != pin.number else "")
+    return pin.label + (f" ({pin.name})" if pin.name and pin.name != pin.number else "")
 
 
 def _ground_name(design: _Design) -> str:
@@ -1144,7 +1147,7 @@ def check_single_pin_nets(snapshot: DesignSnapshot) -> list[Finding]:
         comp, pin = nodes[0]
         # A no-connect flag says "unused on purpose"; a dangling output drives nothing harmful
         # (the receiving side's label, if mistyped, is reported on its own input).
-        if pin.no_connect or _base_type(pin) in {"output", "power_out"}:
+        if pin.no_connect or pin.undercounted or _base_type(pin) in {"output", "power_out"}:
             continue
         if design.kind[comp.reference] == "connector" and _UNUSED_USB_PIN.fullmatch(pin.name.upper()):
             continue
@@ -1204,7 +1207,7 @@ def _open_ended_passives(design: _Design) -> list[Finding]:
         open_ends = [pin for pin in comp.pins if pin.net and not net_label(pin.net) and not pin.no_connect
                      and len(design.nodes.get(pin.net, ())) == 1]
         wired = [pin for pin in comp.pins if pin not in open_ends and len(design.nodes.get(pin.net, ())) > 1]
-        if len(open_ends) == 1 and len(wired) == 1:
+        if len(open_ends) == 1 and len(wired) == 1 and not open_ends[0].undercounted:
             hits.append((comp, open_ends[0], wired[0]))
     if not hits:
         return []
@@ -1248,6 +1251,8 @@ def _open_net(design: _Design, ic: Component, pin: Pin) -> bool:
     or capacitor): unfitted, the pin is open in the default build. DNP headers and test points
     alone are optional access points to a pin that is meant to be left open, and a DNP module
     (Teensy, dev board) is a plug-in board fitted by hand, which drives the pin once it is plugged in."""
+    if pin.undercounted:
+        return False
     others = [comp for comp, other_pin in design.nodes.get(pin.net, ()) if not (comp is ic and other_pin is pin)]
     if any(design.kind[comp.reference] == "jumper" for comp in others):
         return False  # a solder jumper the user bridges to finish the link (snap-off LED columns, options)
@@ -1349,7 +1354,7 @@ def _stm32f1_boot1_open(design: _Design, ic: Component) -> list[Finding]:
     names = {pin: re.sub(r"[~{}\s]", "", pin.name.upper()) for pin in ic.pins}
     boot0 = next((pin for pin in ic.pins if names[pin] == "BOOT0"), None)
     boot1 = next((pin for pin in ic.pins if re.fullmatch(r"PB2(?:/BOOT1)?|BOOT1", names[pin])), None)
-    if boot0 is None or boot1 is None or not boot0.net or boot0.net in design.grounds:
+    if boot0 is None or boot1 is None or boot1.undercounted or not boot0.net or boot0.net in design.grounds:
         return []
     if boot1.net and not (boot1.net.startswith("unconnected-(") or _open_net(design, ic, boot1)):
         return []
@@ -1454,7 +1459,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
             findings.append(Finding(
                 "pin.input_floating", Severity.INFO,
                 f"{ic.reference} has an unused amplifier section with open inputs "
-                f"({', '.join(pin.name or pin.number for pin in spare)})", (ic.reference,),
+                f"({', '.join(pin.shown for pin in spare)})", (ic.reference,),
                 tuple(pin.net for pin in spare),
                 f"{ic.reference} ({ic.value}) {', '.join(_pin_text(pin) for pin in spare)} are amplifier inputs flagged "
                 "no-connect. Floating inputs of an unused op-amp section pick up noise; the section can oscillate "
@@ -1468,7 +1473,7 @@ def check_floating_inputs(snapshot: DesignSnapshot) -> list[Finding]:
                     and not set(re.split(r"[^A-Z0-9]+", pin.name.upper())) & (_OPEN_OK_PIN | open_ok)]
         if not floating:
             continue
-        names = ", ".join(pin.name or pin.number for pin in floating)
+        names = ", ".join(pin.shown for pin in floating)
         findings.append(Finding(
             "pin.input_floating", Severity.WARNING,
             f"{ic.reference} has {len(floating)} unconnected input pin{'s' if len(floating) > 1 else ''} ({names})",
@@ -1485,7 +1490,8 @@ def check_duplicate_parts(snapshot: DesignSnapshot) -> list[Finding]:
     groups: dict[tuple, list[Component]] = defaultdict(list)
     for ic in design.of_kind("ic"):
         pins = terminals(ic)
-        if len(pins) < 3 or not all(pins.values()) or not ic.value.strip():
+        if (len(pins) < 3 or not all(pins.values()) or not ic.value.strip()
+                or any(pin.undercounted for pin in ic.pins)):  # which pin is which is unknown
             continue
         groups[(" ".join(ic.value.split()), ic.footprint.strip().casefold(),
                 tuple(sorted(pins.items())))].append(ic)
@@ -1538,7 +1544,7 @@ def check_usbc_cc(snapshot: DesignSnapshot) -> list[Finding]:
             continue
         supplies = {pin.net for pin in conn.pins if pin.net and (
             is_supply_name(pin.net) or pin.name.strip().upper().startswith("VBUS"))}
-        if any(_base_type(pin) == "power_out" for net in supplies
+        if any(_base_type(pin) == "power_out" or pin.undercounted for net in supplies
                for part, pin in design.nodes[net] if part.reference != conn.reference):
             continue  # likely host/source, not a sink
         cc_nets = {pin.name.strip().upper(): pin.net for pin in cc_pins}
@@ -1755,6 +1761,8 @@ def _drives(design: _Design, group: set[str]) -> bool:
             kind = design.kind[comp.reference]
             if kind == "connector":
                 continue
+            if pin.undercounted and kind in {"ic", "module", "other"}:
+                return True  # the part's output pin may be one KiCad left out of the netlist
             # A regulator is one by its part number too (a "VR1" reference is not typed as an IC).
             if ((kind in {"ic", "module"} or _REGULATOR_PART.search(comp.value.upper()))
                     and _OUT_PIN.fullmatch(_plain_pin(pin.name))):
@@ -1909,11 +1917,21 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
 
 
 def check_coverage(snapshot: DesignSnapshot) -> list[Finding]:
-    """Say when net names are too generic for the checks, instead of a silent all-clear."""
+    """Say when net names are too generic or pins have no number, instead of a silent all-clear."""
     design = _Design(snapshot)
+    findings = []
+    refs = tuple(comp.reference for comp in snapshot.components
+                 if any(pin.undercounted and not pin.no_connect for pin in comp.pins))
+    if refs:
+        findings.append(Finding(
+            "audit.coverage", Severity.INFO,
+            f"{len(refs)} part{'s have' if len(refs) != 1 else ' has'} pins without a number; some checks skipped them",
+            refs, evidence=f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: KiCad's netlist lists only one "
+            "unnumbered pin per part and net, so checks for open, single or undriven pins stay silent on them.",
+            fix="Give every pin of these symbols a number in the Symbol Editor. KiCad also needs it to match pins to pads."))
     if design.grounds or not design.nodes:
-        return []
-    return [Finding(
+        return findings
+    return findings + [Finding(
         "audit.coverage", Severity.INFO, "No ground net found by name; power checks were skipped",
         evidence="No net is named GND/VSS/AGND…; decoupling, LED, 0 Ω and connector checks need one.",
         fix="Name the ground and supply nets (GND, +3V3, …) with power symbols or labels, then re-run.")]

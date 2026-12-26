@@ -424,7 +424,8 @@ def _schematic_mismatch(schematic: DesignSnapshot, copper) -> list[Finding]:
     from .bom import parse_value
     if copper is None or not copper.pads or not schematic.components:
         return []
-    sch = {(c.reference, p.number): p.net for c in schematic.components for p in c.pins}
+    # A pin without a number cannot be matched to a pad, so it is not compared.
+    sch = {(c.reference, p.number): p.net for c in schematic.components for p in c.pins if p.number}
     pcb: dict[tuple[str, str], str] = {}
     for pad in copper.pads:
         key = (pad.ref, pad.number)

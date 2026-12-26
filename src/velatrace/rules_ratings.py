@@ -395,7 +395,7 @@ _NOT_RECTIFIER = re.compile(r"TVS|ESD|ZENER|SMAJ|SMBJ|SMCJ|P6KE|USBLC|PESD|TPD\d
 
 def _driven(design: _Design, net: str) -> bool:
     """An IC or module output (power_out pin) drives the net."""
-    return any(design.kind[comp.reference] in {"ic", "module"} and _base_type(pin) == "power_out"
+    return any(design.kind[comp.reference] in {"ic", "module"} and (_base_type(pin) == "power_out" or pin.undercounted)
                for comp, pin in design.nodes[net])
 
 
@@ -664,7 +664,7 @@ def _cap_only_pins(design: _Design, ic: Component) -> list[tuple[Pin, list[Compo
     Fires only when every capacitor's other end is on a supply rail (a cap in series from a supply)."""
     result = []
     for pin in ic.pins:
-        if (_base_type(pin) != "power_in" or pin.no_connect or not pin.net or pin.net.startswith("unconnected-(")
+        if (_base_type(pin) != "power_in" or pin.no_connect or pin.undercounted or not pin.net or pin.net.startswith("unconnected-(")
                 or _is_return(design, pin.net) or _CAP_ONLY_PIN.search(_name(pin)) or _VCAP.fullmatch(_name(pin))
                 or any(_NOT_SUPPLY_TOKEN.fullmatch(token) for token in re.split(r"[^A-Z0-9]+", _name(pin)))):
             continue
@@ -696,7 +696,7 @@ def _cap_fed_findings(design: _Design, ic: Component) -> list[Finding]:
         links = ", ".join(f"{cap.reference} (other end {_far_end(cap, pin.net) or 'open'})" for cap in caps)
         shown.append(f"{_pin_text(pin)} is fed only through {'capacitor' if len(caps) == 1 else 'capacitors'} "
                      f"{links}: no DC path")
-    names = ", ".join(sorted({pin.name or pin.number for pin, _ in fed}))
+    names = ", ".join(sorted({pin.shown for pin, _ in fed}))
     return [Finding(
         "pin.power_unconnected", Severity.ERROR,
         f"{ic.reference} power pin{'s' if len(fed) > 1 else ''} ({names}) fed only through a capacitor",
@@ -718,7 +718,7 @@ def _vref_unsupplied(design: _Design) -> list[Finding]:
         if mcu.dnp or not _VREF_MCU.search(mcu.value):
             continue
         for pin in mcu.pins:
-            if _name(pin) not in {"VREF+", "VREF"} or not pin.net or pin.net.startswith("unconnected-(")                     or pin.net in design.grounds:
+            if _name(pin) not in {"VREF+", "VREF"} or pin.undercounted or not pin.net or pin.net.startswith("unconnected-(")                     or pin.net in design.grounds:
                 continue
             if any(other is not pin and other.net == pin.net for other in mcu.pins):
                 continue   # shared with VDDA: a missing supply there is the VDDA rail's problem
@@ -833,12 +833,13 @@ def _required_pins_open(design: _Design) -> list[Finding]:
         for part, pins, fix in _REQUIRED_PINS:
             if ic.dnp or not part.search(ic.value.upper()) or "WROOM" in ic.value.upper() or "MINI" in ic.value.upper():
                 continue
-            loose = [pin for pin in ic.pins if pins.fullmatch(_name(pin)) and (not pin.net or pin.net.startswith("unconnected-("))]
+            loose = [pin for pin in ic.pins if pins.fullmatch(_name(pin)) and not pin.undercounted
+                     and (not pin.net or pin.net.startswith("unconnected-("))]
             if loose:
                 findings.append(Finding(
                     "pin.power_unconnected", Severity.ERROR,
                     f"{ic.reference} ({ic.value}) {_name(loose[0])} is left open", (ic.reference,), (),
-                    f"{ic.reference} pin {loose[0].number} {_name(loose[0])} has no connection (no-connect or no net), but "
+                    f"{ic.reference} {loose[0].label} {_name(loose[0])} has no connection (no-connect or no net), but "
                     f"the {ic.value} datasheet requires it: {fix}.", fix[:1].upper() + fix[1:] + "."))
     return findings
 
@@ -991,7 +992,7 @@ def _regulator_pin_open(design: _Design) -> list[Finding]:
     findings = []
     for ic in design.of_kind("ic"):
         open_pins = [pin for pin in ic.pins if _INTERNAL_REG.fullmatch(_name(pin))
-                     and (not pin.net or pin.net.startswith("unconnected-("))]
+                     and not pin.undercounted and (not pin.net or pin.net.startswith("unconnected-("))]
         if ic.dnp or not open_pins:
             continue
         names = ", ".join(sorted({_name(pin) for pin in open_pins}))
@@ -1014,7 +1015,7 @@ def _usb_ground_open(design: _Design) -> list[Finding]:
             continue
         grounds = [pin for pin in conn.pins if re.fullmatch(r"GND\d*", _name(pin))]
         live = [pin for pin in conn.pins if pin.net and not pin.net.startswith("unconnected-(") and not pin.no_connect]
-        if grounds and live and all(pin.no_connect or not pin.net or pin.net.startswith("unconnected-(") for pin in grounds):
+        if grounds and live and not any(pin.undercounted for pin in grounds) and all(pin.no_connect or not pin.net or pin.net.startswith("unconnected-(") for pin in grounds):
             findings.append(Finding(
                 "pin.power_unconnected", Severity.ERROR, f"{conn.reference} USB ground pins are not connected",
                 (conn.reference,), tuple(dict.fromkeys([pin.net for pin in grounds if pin.net]
@@ -1039,7 +1040,7 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
         if not _MODULE_BOARD.search(f"{ic.value} {ic.footprint}".upper()):
             findings += _cap_fed_findings(design, ic)
         bad = [pin for pin in ic.pins if _base_type(pin) == "power_in" and not pin.no_connect
-               and (not pin.net or pin.net.startswith("unconnected-("))
+               and not pin.undercounted and (not pin.net or pin.net.startswith("unconnected-("))
                and not _OPTIONAL_POWER.fullmatch(_name(pin))
                and not {"NC", "DNC"} & set(re.split(r"[^A-Z0-9]+", pin.name.upper()))]
         if not bad:
@@ -1048,7 +1049,7 @@ def check_power_unconnected(snapshot: DesignSnapshot) -> list[Finding]:
                       and not is_ground(pin.net) for pin in ic.pins)
         if powered and _MODULE_BOARD.search(f"{ic.value} {ic.footprint}".upper()):
             continue  # a dev-board module takes power on any one of its supply pins (5V or 3V3)
-        names = ", ".join(sorted({pin.name or pin.number for pin in bad}))
+        names = ", ".join(sorted({pin.shown for pin in bad}))
         plural = "s" if len(bad) > 1 else ""
         findings.append(Finding(
             "pin.power_unconnected", Severity.ERROR,
@@ -1118,7 +1119,7 @@ def check_usb_shield(snapshot: DesignSnapshot) -> list[Finding]:
         if conn.dnp or not _USB_TEXT.search(f"{conn.value} {conn.footprint}"):
             continue
         shell = [pin for pin in conn.pins if _SHIELD_PIN.fullmatch(_name(pin)) or _SHIELD_PIN.fullmatch(pin.number.upper())]
-        if shell and all(not pin.net or pin.net.startswith("unconnected-") or pin.no_connect for pin in shell):
+        if shell and not any(pin.undercounted for pin in shell) and all(not pin.net or pin.net.startswith("unconnected-") or pin.no_connect for pin in shell):
             findings.append(Finding(
                 "usb.shield_floating", Severity.INFO, f"{conn.reference} USB shell is not connected",
                 (conn.reference,), (), f"{conn.reference} shell/shield pins ({', '.join(pin.number for pin in shell)}) have "
@@ -1156,7 +1157,9 @@ def check_rail_split(snapshot: DesignSnapshot) -> list[Finding]:
             nodes = design.nodes[net]
             source = [f"{c.reference} {p.name}" for c, p in nodes if _base_type(p) == "power_out"]
             users = sorted({c.reference for c, p in nodes if _base_type(p) == "power_in"})
-            return (f"{net}: {len(nodes)} pins" + (f", fed by {', '.join(source[:2])}" if source else ", no power output")
+            unsure = any(p.undercounted for _, p in nodes)
+            return (f"{net}: {'at least ' if unsure else ''}{len(nodes)} pins"
+                    + (f", fed by {', '.join(source[:2])}" if source else "" if unsure else ", no power output")
                     + (f", powers {', '.join(users[:5])}" if users else ""))
         findings.append(Finding(
             "power.rail_split", Severity.WARNING,
@@ -1280,7 +1283,7 @@ def check_reserved_pins(snapshot: DesignSnapshot) -> list[Finding]:
                               (None, None))
         if ic.dnp or names is None:
             continue
-        loose = [pin for pin in ic.pins if names.fullmatch(_name(pin)) and pin.net not in design.grounds
+        loose = [pin for pin in ic.pins if names.fullmatch(_name(pin)) and not pin.undercounted and pin.net not in design.grounds
                  and (numbers is None or pin.number in numbers)]
         if loose:
             numbers = ", ".join(pin.number for pin in loose)
