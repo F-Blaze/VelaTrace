@@ -4,6 +4,7 @@ The audit's core value comes from the deterministic checks in audit_rules, which
 locally with no provider. This session only starts when the user asks for an AI
 explanation; the rule findings are included as context.
 """
+from collections import Counter
 from dataclasses import asdict
 from enum import Enum
 import json
@@ -14,6 +15,7 @@ from .errors import ValidationError
 from .findings import Finding
 from .flags import Bucket, Flag, Function, Verdict, compute_flags, redundancy_flags
 from .models import DesignSnapshot
+from .netlist import reference_list, shared_references
 from .provider import Provider, Usage
 from .tokens import Prompt, TokenEstimate
 
@@ -58,9 +60,19 @@ def findings_payload(findings) -> list[dict]:
 
 
 def require_connectivity(snapshot: DesignSnapshot) -> None:
-    refs = [comp.reference for comp in snapshot.components]
-    if not refs or len(refs) != len(set(refs)) or any(not ref for ref in refs):
-        raise ValidationError("Design needs uniquely referenced components.")
+    refs = Counter(comp.reference for comp in snapshot.components)
+    if not refs:  # the window has already dropped parts without a net
+        raise ValidationError("No part in this design is connected to a net, so there is nothing to check.")
+    if unnamed := refs.pop("", 0):
+        raise ValidationError(f"{unnamed} part{'s have' if unnamed > 1 else ' has'} no reference. "
+                              "Give every part a reference such as R1, then try again.")
+    if shared := {ref: None for ref, count in refs.items() if count > 1}:
+        if snapshot.source != "ipc-pcb":
+            raise shared_references(shared)
+        raise ValidationError(
+            f"Several parts on this board use the same reference ({reference_list(shared)}). A panel repeats every "
+            "reference: if this is one, open the single-board file instead. Otherwise give each part its own "
+            "reference in the schematic and update the PCB, then try again.")
     if not snapshot.connectivity():
         raise ValidationError("Real netlist connectivity is required; a flat parts list is insufficient.")
 

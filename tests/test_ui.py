@@ -895,6 +895,26 @@ class SetupUsabilityTests(unittest.TestCase):
             self.settle(window)
         return calls, reader
 
+    def test_repeated_references_on_an_open_board_are_explained_in_full(self):
+        from velatrace import ui
+        from velatrace.models import DesignSnapshot, Pin
+        window = self.launch()
+        parts = tuple(Component(f"R{i}", "10k", "R:R_0402", (Pin("1", "A"), Pin("2", "B")))
+                      for _ in range(6) for i in range(1, 10))
+        reader = SimpleNamespace(read_board=lambda: DesignSnapshot(parts, "ipc-pcb"), version=(10, 0, 6))
+        window.source.setCurrentIndex(0)
+        with patch.object(ui.KiCadReader, "connect", return_value=reader):
+            window.load_design()
+            self.settle(window)
+        window.resize(window.minimumSizeHint().width(), window.height())
+        window.show()
+        self.app.processEvents()
+        status = window.status
+        self.assertIn("(R1, R2, R3, R4, R5, R6, …)", status.text())
+        self.assertIn("open the single-board file", status.text())
+        self.assertGreaterEqual(status.height(), status.heightForWidth(status.width()))  # wrapped, not cut off
+        self.assertIsNone(window.audit_snapshot)
+
     def heading_texts(self, window):
         from PySide6.QtWidgets import QLabel
         return [item.text() for item in window.card_container.findChildren(QLabel)]
