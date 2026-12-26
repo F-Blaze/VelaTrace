@@ -192,7 +192,7 @@ class VelaStyle(QProxyStyle):
     def set_tokens(self, tokens):
         self.c = {key: qcolor(value) for key, value in tokens.items() if key in DEFAULTS}
         for widget in QApplication.allWidgets():
-            if isinstance(widget, QPushButton) and widget.objectName() == "textButton":
+            if isinstance(widget, QPushButton) and widget.objectName() in ("textButton", "danger"):
                 self.tint(widget)
         for widget in QApplication.topLevelWidgets():
             widget.update()
@@ -202,7 +202,7 @@ class VelaStyle(QProxyStyle):
         name = button.objectName()
         if name == "seg" and button.isChecked():
             return _tint(button, "white", "#EAF1FF")  # stays ≥4.5:1 on the pill even while locked
-        _tint(button, {"primary": "white", "textButton": self._link(), "danger": DANGER}.get(name))
+        _tint(button, {"primary": "white", "textButton": self._link(), "danger": ink("error")}.get(name))
 
     def _link(self):
         """Accent for text buttons, shifted per theme so it keeps 4.5:1 on the glass."""
@@ -245,10 +245,18 @@ class VelaStyle(QProxyStyle):
         if kind == T.CT_PushButton:
             if widget is not None and widget.objectName() == "seg":
                 return QSize(max(size.width() + 12, 64), 26)
+            if widget is not None and widget.objectName() == "textButton":  # as wide as its words, so lefts line up
+                return QSize(option.fontMetrics.horizontalAdvance(option.text) + 8, max(size.height(), 28))
             return QSize(size.width() + 10, max(size.height() + 8, 32))
         if kind in (T.CT_ComboBox, T.CT_LineEdit, T.CT_SpinBox):
             return QSize(size.width() + (12 if kind == T.CT_ComboBox else 0), max(size.height(), 30))
         return size
+
+    def subElementRect(self, element, option, widget=None):
+        rect = super().subElementRect(element, option, widget)
+        if element == QStyle.SubElement.SE_LineEditContents and option.rect.width() > 60:
+            return rect.adjusted(7, 0, -7, 0)  # text clear of the rounded corners
+        return rect
 
     def subControlRect(self, control, option, sub, widget=None):
         C, SC = QStyle.ComplexControl, QStyle.SubControl

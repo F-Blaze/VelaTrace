@@ -355,6 +355,7 @@ class SettingsDialog(QDialog):
         advanced.addRow(self.motion)
         layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -788,6 +789,8 @@ class MainWindow(QMainWindow):
         self.description.setAcceptRichText(False)
         self.description.setPlaceholderText("What does the board do? (optional, for AI)")
         self.description.setMaximumHeight(52)
+        self.description.viewport().setAutoFillBackground(False)  # the rounded field shows, not a square inside it
+        self.description.document().setDocumentMargin(7)
         self.description.hide()
         audit_layout.addWidget(self.description)
         buttons = QHBoxLayout()
@@ -1207,6 +1210,7 @@ class MainWindow(QMainWindow):
                           [("Yes", lambda: self.set_auto_check(True)), ("No", lambda: None)])
             toast.closed.connect(lambda _: updates.auto_check_setting(self.config_dir) is None
                                  and self.set_auto_check(False))
+            toast.floor = self.toast_floor
             toast.pop()
         else:
             self.check_updates(manual=False)
@@ -1243,10 +1247,16 @@ class MainWindow(QMainWindow):
         if manual:
             self.open_updates()  # the result shows where the check was asked for
         elif newer and latest != self.settings.skipped_version:
-            Toast(self.centralWidget(), f"VelaTrace {latest} is available",
-                  f"You have {__version__}. Update installs it after you confirm; KiCad then needs a restart.",
-                  [("Update", self.start_update), ("Skip this version", self.skip_update)],
-                  duration=12000).pop()
+            toast = Toast(self.centralWidget(), f"VelaTrace {latest} is available",
+                          f"You have {__version__}. Update installs it after you confirm; KiCad then needs a restart.",
+                          [("Update", self.start_update), ("Skip this version", self.skip_update)], duration=12000)
+            toast.floor = self.toast_floor
+            toast.pop()
+
+    def toast_floor(self):
+        """Bottom edge of the findings list or the route drawing: a card never covers a button or the status."""
+        area = self.canvas if self.pages.currentIndex() else self.scroll
+        return area.mapTo(self.centralWidget(), area.rect().bottomLeft()).y() - 8
 
     def show_release_notes(self):
         info = self.update_info or {}

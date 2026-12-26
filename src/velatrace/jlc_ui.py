@@ -53,7 +53,7 @@ def _fill(table: QTableWidget, rows, colors=()) -> None:
     for y, row in enumerate(rows):
         for x, text in enumerate(row):
             item = QTableWidgetItem(str(text))  # plain text: catalogue strings are untrusted
-            if y < len(colors) and x in colors[y]:
+            if y < len(colors) and colors[y].get(x):  # "" means no colour of its own, not black
                 item.setForeground(QColor(colors[y][x]))
             table.setItem(y, x, item)
     table.resizeColumnsToContents()

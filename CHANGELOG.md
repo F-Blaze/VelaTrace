@@ -12,6 +12,10 @@
 - The window no longer shows a green check while KiCad DRC is still running, or beside a route that DRC
   blocked. It keeps working until DRC answers, then says "KiCad DRC passed", "Blocked: 3 DRC errors" or
   "Incomplete: 5 connections missing". A finished design check shows no check mark at all.
+- Notifications no longer cover the buttons and the status line below the findings.
+- JLCPCB table: the dashes for missing values were black on a dark background. Setup: section titles line
+  up, text no longer touches the edge of its field, and Save is highlighted. "Approve anyway…" is easier
+  to read.
 - When **Check design** fails, results of an earlier check are now marked as old and the reason is shown
   next to them. Before, an old "No issues found" stayed on screen as if it were current.
 - One Undo after **Approve and apply copper** now returns the board to how it was before **Route

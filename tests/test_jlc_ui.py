@@ -63,6 +63,10 @@ class JlcDialogTests(unittest.TestCase):
         self.assertFalse(self.dialog.export_button.isEnabled())
         self.assertIn("open PCB", self.dialog.export_button.toolTip())
 
+    def test_a_missing_value_uses_the_normal_text_colour(self):
+        from PySide6.QtCore import Qt
+        self.assertIsNone(self.dialog.table.item(1, 4).data(Qt.ItemDataRole.ForegroundRole))  # was black on black
+
     def test_suggestions_are_pending_until_written_and_csv_lists_them(self):
         self.dialog.use_suggestions()
         self.assertEqual(self.cells("LCSC")[1], "C25744 (pending)")

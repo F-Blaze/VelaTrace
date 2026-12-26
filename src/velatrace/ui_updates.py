@@ -225,11 +225,12 @@ class Toast(QFrame):
                 button.clicked.connect(lambda _=False, cb=callback, lb=label: (cb(), self.dismiss("action:" + lb)))
                 row.insertWidget(1, button) if index else row.addWidget(button)
             layout.addLayout(row)
-        self.rise = QVariantAnimation(self, duration=400, startValue=0.0, endValue=1.0)
+        self.rise = QVariantAnimation(self, duration=240, startValue=0.0, endValue=1.0)
         self.rise.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.rise.valueChanged.connect(self._place)
         self.tick = QTimer(self, interval=50, timeout=self._burn)
         self.drag, self.offset, self.shown, self._done = None, 0.0, 0.0, False
+        self.floor = None  # callable: the lowest y the card may reach in its host
         host.installEventFilter(self)
 
     def pop(self):
@@ -247,7 +248,10 @@ class Toast(QFrame):
         self.shown = float(value)
         margin = 16
         x = self.host.width() - self.width() - margin + self.offset
-        y = self.host.height() - margin - self.height() * self.shown + (1 - self.shown) * margin
+        bottom = self.host.height() - margin
+        if self.floor is not None:
+            bottom = max(self.height() + 8, min(bottom, self.floor()))
+        y = bottom - self.height() * self.shown + (1 - self.shown) * margin
         self.move(int(x), int(y))
         self.update()
 
