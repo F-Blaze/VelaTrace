@@ -7,6 +7,7 @@ VelaTrace has no backend and no telemetry. It is not offline-only: it goes onlin
 - **Optional provider-side search** (for example Groq search, which uses Tavily): processed by the provider and its search services outside the plugin, under their terms.
 - **Optional update check**: one plain `GET` to `api.github.com` for VelaTrace's public releases list. Automatic checks are off until you say yes once; see [Update check](#update-check-optional).
 - **Update** (only when you click it and confirm): downloads the new release from GitHub and installs it; see [Update](#update-only-when-you-click).
+- **Star button** (only when you click it): opens `https://github.com/F-Blaze/VelaTrace` in your browser. VelaTrace itself sends nothing and does not know whether you starred it.
 - **Installation downloads** (the plugin source and Python packages) are separate from runtime activity.
 
 VelaTrace connects to KiCad through local IPC. Routing (Vela-routing) runs inside the plugin's own Python process and makes no network requests.

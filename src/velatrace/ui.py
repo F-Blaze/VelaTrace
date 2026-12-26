@@ -41,7 +41,7 @@ from .kicad_cli import KiCadCli, sweep_stale_settings
 from .rules_copper import schematic_sync
 from .models import Component, DesignSnapshot, Pin
 from .netlist import read_xml_netlist
-from .report import render_report, save_report
+from .report import REPO_URL, render_report, save_report
 from . import __version__
 from .preflight import preflight
 from .jlc_parts import design_findings
@@ -60,7 +60,7 @@ from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
 from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
                          paint_dot_grid, reveal, set_motion)
-from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader
+from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader, StarButton
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
 from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
@@ -688,6 +688,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 16, 20, 14)
         layout.setSpacing(10)
         header = QHBoxLayout()
+        header.setSpacing(7)  # the row sets the window's minimum width; keep that under its 600 px start size
         title = label("VelaTrace")
         title.setObjectName("title")
         header.addWidget(title)
@@ -709,6 +710,10 @@ class MainWindow(QMainWindow):
         self.setup_button = tip(QPushButton("Setup"), "Router paths and AI provider")
         self.setup_button.clicked.connect(self.configure)
         header.addWidget(self.setup_button)
+        self.star = StarButton()
+        tip(self.star, f"{self.star.accessibleName()}\n{REPO_URL}")
+        self.star.clicked.connect(self.open_repository)
+        header.addWidget(self.star)
         self.bell = tip(BellButton(), "Updates and release notes")
         self.bell.clicked.connect(self.open_updates)
         header.addWidget(self.bell)
@@ -1150,6 +1155,12 @@ class MainWindow(QMainWindow):
     def save_settings(self):
         if not self.demo:
             self.settings.save(self.config_dir / "settings.json")
+
+    def open_repository(self):
+        if not QDesktopServices.openUrl(QUrl(REPO_URL)):
+            self.status.setStyleSheet("")
+            self.status.setToolTip("")
+            self.status.setText(f"Could not open your browser. VelaTrace is at {REPO_URL}")
 
     def open_updates(self):
         menu = UpdatesMenu(self.bell, __version__, self.update_info,

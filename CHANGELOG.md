@@ -6,6 +6,7 @@
 - `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
   80% bar. Its findings still show as Info notes, now tagged "beta", and **Setup → Hide beta checks**
   hides them. What the check reports has not changed.
+- A small star button at the top of the window opens VelaTrace's GitHub page in your browser.
 
 ### Fixed
 - One Undo after **Approve and apply copper** now returns the board to how it was before **Route
