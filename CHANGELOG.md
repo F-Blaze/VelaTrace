@@ -17,6 +17,9 @@
   pins skip them and a note names the parts.
 - Routing still refuses a board whose schematic has such pins, now with a message that names the
   parts and says to number the pins.
+- A schematic or netlist where several parts use the same reference is still refused, but the message
+  now names those references and says what to do. Before, it said "Netlist contains duplicate or
+  conflicting pin membership."
 - Findings no longer show an empty pin number for an unnumbered pad or pin.
 
 ## 0.2.0 (unreleased, draft)
