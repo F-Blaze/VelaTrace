@@ -1,14 +1,15 @@
 """Small, self-written motion polish for the VelaTrace window.
 
-One switch (set_motion) turns every animation off. Static decorations stay.
+One switch (set_motion) turns every animation off, and so does the operating system's. Static decorations stay.
 No effect runs a timer while its widget is hidden or idle."""
 from __future__ import annotations
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, Qt, QTimer,
-                            QVariantAnimation, QPauseAnimation, QSequentialAnimationGroup)
+import sys
+
+from PySide6.QtCore import (QEvent, QObject, QPointF, QRectF, Qt, QVariantAnimation)
 from PySide6.QtGui import (QColor, QImage, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QBrush,
                            QRadialGradient)
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QWidget
+from PySide6.QtWidgets import QWidget
 
 ACCENT = "#0F766E"  # deep teal fills: white text on it stays >= 4.5:1; ui.py imports it from here
 _motion = True
@@ -19,9 +20,20 @@ def motion_enabled():
     return _motion
 
 
+def system_motion():
+    """Windows' own "Animation effects" switch (Settings > Accessibility > Visual effects); True elsewhere."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    on = ctypes.c_int(1)
+    ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)  # SPI_GETCLIENTAREAANIMATION
+    return bool(on.value)
+
+
 def set_motion(on):
+    """Animations run only when VelaTrace's setting and the operating system both allow them."""
     global _motion
-    _motion = bool(on)
+    _motion = bool(on) and system_motion()
 
 
 def _mix(a, b, t):
@@ -107,27 +119,6 @@ class StepStrip(QWidget):
                 painter.drawLine(QPointF(start, cy), QPointF(end, cy))
 
 
-def reveal(widgets):
-    """Cards fade from 0.4 to 1.0 in 160 ms, 20 ms apart (max 120). Opacity only: a y-offset
-    would fight the layout. Each animation is a child of its card, so clearing the card ends it."""
-    if not _motion:
-        return
-    for i, widget in enumerate(widgets[:24]):  # cards further down are off screen
-        effect = QGraphicsOpacityEffect(widget)
-        effect.setOpacity(.4)
-        widget.setGraphicsEffect(effect)
-        fade = QPropertyAnimation(effect, b"opacity", widget)
-        fade.setDuration(160)
-        fade.setStartValue(.4)
-        fade.setEndValue(1.0)
-        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        run = QSequentialAnimationGroup(widget)
-        run.addAnimation(QPauseAnimation(min(20 * i, 120)))
-        run.addAnimation(fade)
-        run.finished.connect(lambda w=widget: w.setGraphicsEffect(None))
-        run.start(QSequentialAnimationGroup.DeletionPolicy.DeleteWhenStopped)
-
-
 class _Overlay(QWidget):
     """Mouse-transparent layer that follows a scroll area's viewport."""
     def __init__(self, area):
@@ -204,69 +195,6 @@ class EmptyState(_Overlay):
         painter.setFont(plain)
         painter.setPen(colors()["muted"])
         painter.drawText(QRectF(area.left(), top + 6, area.width(), area.bottom() - top - 6), flags, self.text)
-
-
-class ShimmerLabel(QLabel):
-    """Status text with a soft highlight sweeping across it while start()ed. The timer runs
-    only while started, visible and motion is on; a stylesheet colour (errors) or a stopped
-    label paints as a plain QLabel."""
-    def __init__(self, text=""):
-        super().__init__(text)
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setWordWrap(True)
-        self._started = False
-        self._phase = 0.0
-        self._timer = QTimer(self)
-        self._timer.setInterval(33)
-        self._timer.timeout.connect(self._tick)
-
-    def start(self):
-        self._started = True
-        self._sync()
-
-    def stop(self):
-        self._started = False
-        self._sync()
-        self.update()
-
-    def _sync(self):
-        run = self._started and self.isVisible() and _motion
-        if run and not self._timer.isActive():
-            self._timer.start()
-        elif not run:
-            self._timer.stop()
-
-    def _tick(self):
-        if not _motion:
-            return self._sync()
-        self._phase = (self._phase + 33 / 2400) % 1.0
-        self.update()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._sync()
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        self._timer.stop()
-
-    def paintEvent(self, event):
-        if not self._timer.isActive() or self.styleSheet():
-            return super().paintEvent(event)
-        base = self.palette().windowText().color()
-        # A same-hue lighten/darken is invisible on near-white / near-black text, so the band leans accent.
-        band = _mix(base, QColor(ACCENT), .5)
-        area = self.contentsRect()
-        width = max(60.0, area.width() * .3)
-        left = area.left() - width + self._phase * (area.width() + width)
-        gradient = QLinearGradient(left, 0, left + width, 0)
-        gradient.setColorAt(0, base)
-        gradient.setColorAt(.5, band)
-        gradient.setColorAt(1, base)
-        painter = QPainter(self)
-        painter.setPen(QPen(QBrush(gradient), 1))
-        painter.setFont(self.font())
-        painter.drawText(area, int(self.alignment()) | Qt.TextFlag.TextWordWrap, self.text())
 
 
 class Ease(QObject):

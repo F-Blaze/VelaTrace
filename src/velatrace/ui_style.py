@@ -428,6 +428,7 @@ class SegmentedSwitch(QWidget):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Mode")
+        self._still = False
         self.keyboard = False  # focus ring only after Tab, not after a click or window activation
         self.buttons = []
         self.pill = QRectF()
@@ -435,7 +436,7 @@ class SegmentedSwitch(QWidget):
         self._row.setContentsMargins(3, 3, 3, 3)
         self._row.setSpacing(0)
         self._from = self._to = QRectF()
-        self._glide = QVariantAnimation(self, duration=420, startValue=0.0, endValue=1.0)
+        self._glide = QVariantAnimation(self, duration=280, startValue=0.0, endValue=1.0)
         self._glide.valueChanged.connect(self._rubber)
 
     def add(self, text):
@@ -449,6 +450,12 @@ class SegmentedSwitch(QWidget):
         self.buttons.append(button)
         return button
 
+    def press(self, button):
+        """Click from the keyboard: the thumb is there at once."""
+        self._still = True
+        button.click()
+        self._still = False
+
     def _target(self):
         checked = [b for b in self.buttons if b.isChecked()]
         return QRectF(checked[0].geometry()) if checked else QRectF()
@@ -456,7 +463,7 @@ class SegmentedSwitch(QWidget):
     def _slide(self, button):
         self._glide.stop()
         target = QRectF(button.geometry())
-        if motion_enabled() and self.isVisible() and not self.pill.isEmpty() and self.pill != target:
+        if motion_enabled() and not self._still and self.isVisible() and not self.pill.isEmpty() and self.pill != target:
             self._from, self._to = QRectF(self.pill), target
             self._glide.start()
         else:
@@ -494,7 +501,7 @@ class SegmentedSwitch(QWidget):
         step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(event.key())
         current = next((i for i, b in enumerate(self.buttons) if b.isChecked()), 0)
         if step and 0 <= current + step < len(self.buttons) and self.buttons[current + step].isEnabled():
-            return self.buttons[current + step].click()
+            return self.press(self.buttons[current + step])
         super().keyPressEvent(event)
 
     def paintEvent(self, event):
@@ -511,12 +518,11 @@ class SegmentedSwitch(QWidget):
             _specular(painter, self.pill, pill, 0, False, colour=PILL)
 
 
-class SpotlightCard(QFrame):
-    """Glass card painted here (crisp antialiased edge) with a soft accent light under the cursor
-    while hovered, drawn below the text. Fill and edge ease with hover."""
+class GlassCard(QFrame):
+    """Glass card painted here (crisp antialiased edge); its fill eases with hover."""
     def __init__(self, parent=None):
         super().__init__(parent)
-        track_hover(self, follow=True)
+        track_hover(self)
 
     def paintEvent(self, event):
         c, hover = colors(), progress(self) or 0.0
@@ -524,13 +530,5 @@ class SpotlightCard(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         path = _path(self.rect(), 14)
         painter.fillPath(path, _mix(c["card"], c["card_hover"], hover))
-        if hover > 0 and motion_enabled():
-            light = QRadialGradient(QPointF(self.mapFromGlobal(QCursor.pos())), 150)
-            light.setColorAt(0, _fade(c["focus"], .2 * hover))
-            light.setColorAt(1, _fade(c["focus"], 0))
-            painter.save()
-            painter.setClipPath(path)
-            painter.fillRect(self.rect(), QBrush(light))
-            painter.restore()
-        painter.setPen(QPen(_mix(c["edge"], c["focus"], .5 * hover), 1))
+        painter.setPen(QPen(c["edge"], 1))
         painter.drawPath(path)

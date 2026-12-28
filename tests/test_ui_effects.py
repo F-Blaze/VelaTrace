@@ -6,13 +6,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 try:
-    from PySide6.QtWidgets import QApplication, QFrame, QGraphicsOpacityEffect, QLabel
+    from PySide6.QtWidgets import QApplication
     from PySide6.QtCore import QAbstractAnimation
     from velatrace import ui_effects
     from velatrace.ui import MainWindow, Settings
-    from velatrace.ui_effects import ShimmerLabel, StepStrip, reveal, set_motion
+    from velatrace.ui_effects import StepStrip, set_motion
 except ImportError:
     QApplication = None
 
@@ -39,55 +40,12 @@ class UiEffectsTests(unittest.TestCase):
         gc.collect()
         self.temp.cleanup()
 
-    def cards(self, count=3):
-        host = QFrame()
-        host.show()
-        cards = [QLabel(f"card {i}", host) for i in range(count)]
-        for card in cards:
-            card.show()
-        return host, cards
-
-    def test_motion_off_reveal_is_inert(self):
-        set_motion(False)
-        host, cards = self.cards()
-        reveal(cards)
-        self.assertTrue(all(card.graphicsEffect() is None for card in cards))
-        self.assertEqual(host.findChildren(QAbstractAnimation), [])
-
-    def test_motion_on_reveal_finishes_and_removes_effect(self):
-        host, cards = self.cards()
-        reveal(cards)
-        self.assertTrue(all(card.isVisible() for card in cards))
-        self.assertTrue(all(isinstance(card.graphicsEffect(), QGraphicsOpacityEffect) for card in cards))
-        pump(self.app, .4)
-        self.assertTrue(all(card.graphicsEffect() is None for card in cards))
-
-    def test_shimmer_timer_follows_start_stop_hide_and_motion(self):
-        label = ShimmerLabel("Working")
-        label.show()
-        label.start()
-        self.assertTrue(label._timer.isActive())
-        label.hide()
-        self.assertFalse(label._timer.isActive())
-        label.show()
-        self.assertTrue(label._timer.isActive())
-        label.stop()
-        self.assertFalse(label._timer.isActive())
-        set_motion(False)
-        label.start()
-        self.assertFalse(label._timer.isActive())
-
-    def test_shimmer_paints_and_honours_stylesheet_colour(self):
-        label = ShimmerLabel("Working")
-        label.show()
-        label.start()
-        before = label.grab().toImage()
-        label._phase = .5
-        self.assertNotEqual(label.grab().toImage(), before)
-        label.setStyleSheet("color:#D45A67")
-        plain = label.grab().toImage()
-        label._phase = .1
-        self.assertEqual(label.grab().toImage(), plain)
+    def test_the_operating_system_can_turn_motion_off(self):
+        with patch.object(ui_effects, "system_motion", return_value=False):
+            set_motion(True)
+            self.assertFalse(ui_effects.motion_enabled())
+        set_motion(True)
+        self.assertEqual(ui_effects.motion_enabled(), ui_effects.system_motion())
 
     def test_step_strip_snaps_without_motion_and_fades_with_it(self):
         strip = StepStrip()

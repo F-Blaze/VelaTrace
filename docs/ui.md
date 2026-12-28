@@ -176,12 +176,18 @@ keeps the window open and displays the error. The application never silently
 discards an uncertain board-write outcome. See [write safety](write-safety.md) for
 backup, undo and live KiCad acceptance requirements.
 
-The look is frosted glass: translucent cards with a light rim over a violet-indigo
-(dark) or lilac (light) gradient, glossy violet primary buttons, and a pill mode
-badge. Popups, tooltips and dialogs stay solid for legibility, and disabled controls
-are visibly greyed. Real Windows 11 Acrylic is not used: Windows removes it from
-stay-on-top windows, and dark Acrylic renders as near-opaque grey. Light and dark
-palettes share violet `#8B5CF6`. KiCad's IPC has no live theme
+The look is frosted glass: translucent panels with a light rim over a still teal and blue backdrop, deep
+teal primary buttons and a blue mode switch. Popups, tooltips and dialogs stay solid for legibility, and
+disabled controls are visibly dimmed. Real Windows 11 Acrylic is not used: Windows removes it from
+stay-on-top windows, and dark Acrylic renders as near-opaque grey. Severity text is at least 4.5:1 on
+every part of the backdrop in both themes.
+
+Motion answers an action or shows a change of state: findings land on the map once, a row unfolds in
+0.16 s, preview copper grows once in 0.65 s and a DRC verdict ends it. Keyboard commands do not animate
+and nothing repaints while idle. **Setup → Advanced → Animations** turns all of it off; so does Windows'
+own "Animation effects" switch, which is read at start and when the window is activated.
+
+KiCad's IPC has no live theme
 notification. The default **KiCad** menu choice reads the connected version's
 saved Windows `appearance.app_theme` setting when available, then falls back to
 the OS palette. The menu also provides a manual override; custom KiCad palettes

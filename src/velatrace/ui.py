@@ -16,7 +16,7 @@ import time
 import uuid
 from queue import Queue
 
-from PySide6.QtCore import (QEasingCurve, QPointF, Qt, QThread, QVariantAnimation, Signal, Slot, QStandardPaths, QTimer,
+from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, Qt, QThread, QVariantAnimation, Signal, Slot, QStandardPaths, QTimer,
                             QUrl)
 from PySide6.QtGui import (QCursor, QColor, QDesktopServices, QPainter, QPen, QFontDatabase, QKeySequence, QPalette,
                            QShortcut)
@@ -60,12 +60,13 @@ from .tokens import LocalChatTokenizer
 from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
 from .ui_board import BoardView, board_outline
-from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
-                         motion_enabled, progress as hover_progress, reveal, set_motion, track_hover)
+from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, StepStrip,
+                         motion_enabled, progress as hover_progress, set_motion, system_motion,
+                         track_hover)
 from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader, StarButton
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
-from .ui_style import (INKS, SegmentedSwitch, SpotlightCard, _path as rounded, colors, ink, install, qcolor,
+from .ui_style import (INKS, SegmentedSwitch, GlassCard, _path as rounded, colors, ink, install, qcolor,
                        system_dark)
 
 BUCKET_COLORS = {"critical": "#F87171", "important": "#FBBF24",
@@ -354,6 +355,8 @@ class SettingsDialog(QDialog):
         advanced.addRow("Output tokens per analysis", self.output_cap)
         self.motion = QCheckBox("Animations")
         self.motion.setChecked(settings.motion)
+        self.motion.setToolTip("Always off while Windows' own animation effects are off "
+                               "(Settings > Accessibility > Visual effects).")
         advanced.addRow(self.motion)
         layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
@@ -370,7 +373,7 @@ class SettingsDialog(QDialog):
                         router=self.kept.router, skipped_version=self.kept.skipped_version)
 
 
-class ComponentCard(SpotlightCard):
+class ComponentCard(GlassCard):
     """Plain text throughout, including model-supplied text and source fields."""
     def __init__(self, component, function=None, verdict=None, price=None, flag=None,
                  editable=False, parent=None):
@@ -723,6 +726,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, *, demo=False, config_dir=None):
         super().__init__()
+        self._system_motion = system_motion()
         install()
         self.call_on_ui.connect(self.run_on_ui)
         self.setWindowTitle("VelaTrace")
@@ -812,7 +816,7 @@ class MainWindow(QMainWindow):
         for mode, text, keys in ((Mode.AUDIT, "Audit", "Ctrl+1"), (Mode.ROUTING, "Route", "Ctrl+2")):
             button = tip(self.mode_switch.add(text), f"{text} mode ({keys})")
             button.clicked.connect(lambda _=False, target=mode: self.switch_mode(target))
-            QShortcut(QKeySequence(keys), self, activated=button.click)
+            QShortcut(QKeySequence(keys), self, activated=lambda target=button: self.mode_switch.press(target))
             self.mode_buttons[mode] = button
         header.addWidget(self.mode_switch)
         self.set_mode_buttons(Mode.AUDIT)
@@ -1032,7 +1036,7 @@ class MainWindow(QMainWindow):
         self.cancel_button = QPushButton("Cancel routing")
         self.cancel_button.clicked.connect(self.cancel_route)
         layout.addWidget(self.cancel_button)
-        self.status = ShimmerLabel("Ready.")
+        self.status = label("Ready.")
         self.loader = LatticeLoader()
         self.usage_label = label(muted=True)
         self.usage_label.hide()
@@ -1046,6 +1050,12 @@ class MainWindow(QMainWindow):
         self.refresh_badge()
         self.render_cards()
         self.refresh_actions()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and system_motion() != self._system_motion:
+            self._system_motion = system_motion()   # the Windows switch was changed meanwhile
+            set_motion(self.settings.motion)
 
     def set_mode_buttons(self, mode):
         for target, button in self.mode_buttons.items():
@@ -1223,7 +1233,6 @@ class MainWindow(QMainWindow):
             return
         self.status.setStyleSheet("")
         self.status.setToolTip("Keep KiCad unchanged until this finishes.")
-        self.status.start()
         self.loader.start()
         self._work_title = title
         self._work_started = time.monotonic()
@@ -1249,7 +1258,6 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def work_error(self, message):
         self.work_timer.stop()
-        self.status.stop()
         self.loader.finish(ok=False)
         self.show_error(message)
         if self._failure:
@@ -1280,7 +1288,6 @@ class MainWindow(QMainWindow):
     @Slot()
     def work_finished(self):
         self.work_timer.stop()
-        self.status.stop()
         if not (self._drc_pending and self.routing is not None and self.routing.stage == RoutingStage.VALIDATING):
             self.loader.finish(self._confirmed or None)  # else: a preview is no result until KiCad DRC has answered
         self._work_started = None
@@ -2013,13 +2020,6 @@ class MainWindow(QMainWindow):
         self.place_map()
         if self.finding_marks() != self.board_map.found:  # only a new result lands on the map
             self.board_map.set_marks(self.finding_marks())
-        # Fade in only what is new since the last render, so the eye lands on new results.
-        stage = self.audit.stage if self.audit else None
-        keyed = [(card.finding.title, card) for card in self.finding_cards]
-        keyed += [((reference, stage), card) for reference, card in self.cards.items()]
-        shown = getattr(self, "_shown_cards", set())
-        reveal([card for key, card in keyed if key not in shown])
-        self._shown_cards = {key for key, _ in keyed}
 
     def price_parts(self):
         try:
