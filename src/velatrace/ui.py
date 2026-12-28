@@ -483,6 +483,8 @@ class FindingCard(QFrame):
 
     `locate` is the hook for zooming KiCad to the involved parts; no button is
     shown until that exists. Design text stays plain text."""
+    pointed = Signal(object)  # this finding while its row is hovered, focused or open, else None
+
     def __init__(self, finding: Finding, locate=None, parent=None):
         super().__init__(parent)
         self.finding = finding
@@ -540,6 +542,18 @@ class FindingCard(QFrame):
         else:
             self.turn = 1.0 if on else 0.0
             self._settle()
+        self._point()
+
+    def _point(self):
+        self.pointed.emit(self.finding if self.open or self.underMouse() or self.hasFocus() else None)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.pointed.emit(self.finding)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._point()
 
     def _full(self):
         width = max(self.width() - 22, 50)
@@ -569,11 +583,13 @@ class FindingCard(QFrame):
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
+        self._point()
         self.keyboard = event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason)
         self.update()
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
+        self._point()
         self.update()
 
     def paintEvent(self, event):
@@ -854,6 +870,12 @@ class MainWindow(QMainWindow):
         self.stale_note.setObjectName("")  # full-strength text: this one must be read
         self.stale_note.hide()
         audit_layout.addWidget(self.stale_note)
+        self.board_map = BoardView(height=130)
+        self.board_map.setMaximumHeight(170)
+        self.board_map.setAccessibleName("Board map")
+        self.board_map.picked.connect(self.open_finding_of)
+        self.board_map.hide()
+        audit_layout.addWidget(self.board_map)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.card_container = QWidget()
@@ -1063,7 +1085,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(glass_stylesheet(tokens))
         install().set_tokens(tokens)  # after the stylesheet: it restores widget palettes when it repolishes
         self._tokens = tokens
-        for effect in (self.backdrop, self.step_strip, self.edge_fade, self.empty, self.canvas):
+        for effect in (self.backdrop, self.step_strip, self.edge_fade, self.empty, self.board_map, self.canvas):
             effect.set_tokens(tokens)
 
     def refresh_badge(self):
@@ -1636,7 +1658,9 @@ class MainWindow(QMainWindow):
                                        + (" Unsaved edits are not included." if choice else ""))
             self.results_current()
             self.canvas.clear()
-            self.draw_board(self.audit_snapshot if choice == 0 else None)  # files carry no positions
+            located = self.audit_snapshot if choice == 0 else None  # files carry no positions
+            self.draw_board(located)
+            self.board_map.set_board(located)
             self.reset_ai()
             self.status.setText("Check finished.")
         self.check_started()
@@ -1782,6 +1806,7 @@ class MainWindow(QMainWindow):
             self.audit_step.setText(READY_STEP)
             self.audit_step.setToolTip("")
             self.results_current()
+            self.board_map.set_board(None)
             self.reset_ai()
         self.run_work("Resetting", operation, done)
 
@@ -1922,9 +1947,38 @@ class MainWindow(QMainWindow):
                 group = FindingGroup(severity, f"{heading} · {len(rows)}")
                 for finding in rows:
                     card = FindingCard(finding, locate)
+                    card.pointed.connect(self.point_at)
                     self.finding_cards.append(card)
                     group.rows.addWidget(card)
                 self.card_layout.addWidget(group)
+
+    def finding_marks(self):
+        """{reference: severity} for the map; the most serious finding of a part wins."""
+        order = [severity for severity, _ in SEVERITY_GROUPS]
+        found = [*self.findings, *(self.heavy_findings or [])] if self.audit_snapshot is not None else []
+        return {ref: finding.severity.value for finding in sorted(found, key=lambda f: -order.index(f.severity))
+                for ref in finding.refs}
+
+    def point_at(self, finding):
+        """The finding under the pointer, focused or open shows its parts and nets on the map."""
+        finding = finding or next((card.finding for card in self.finding_cards if card.open), None)
+        self.board_map.focus(*(finding.refs, finding.nets) if finding else ())
+
+    def open_finding_of(self, ref):
+        """A click on a marked part opens its most serious finding."""
+        card = next((card for card in self.finding_cards if ref in card.finding.refs), None)
+        if card is not None:
+            card.set_open(True)
+            self.scroll.ensureWidgetVisible(card)
+
+    def place_map(self):
+        """The map gives way to the list when the window is short."""
+        self.board_map.setVisible(self.audit_snapshot is not None and self.board_map.has_board and self.height() >= 700)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "board_map"):
+            self.place_map()
 
     def render_cards(self):
         classified = bool(self.audit and self.audit.stage == AuditStage.CLASSIFIED)
@@ -1948,6 +2002,10 @@ class MainWindow(QMainWindow):
                 self.card_layout.addWidget(card)
         self.card_layout.addStretch()
         self.empty.setVisible(self.audit_snapshot is None and not self.cards)
+        self.board_map.focus()
+        self.place_map()
+        if self.finding_marks() != self.board_map.found:  # only a new result lands on the map
+            self.board_map.set_marks(self.finding_marks())
         # Fade in only what is new since the last render, so the eye lands on new results.
         stage = self.audit.stage if self.audit else None
         keyed = [(card.finding.title, card) for card in self.finding_cards]

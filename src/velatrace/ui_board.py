@@ -1,5 +1,5 @@
 """The board itself, drawn from what KiCad sent: pads, outline, unrouted connections and copper in the layer
-colours of KiCad's default theme. Read-only.
+colours of KiCad's default theme. One widget for both pages: a map of the findings on Audit, the route on Route.
 
 Nothing here is invented: no outline is drawn when none was read, no progress when the router reports none.
 Motion goes through ui_effects, so set_motion(False) snaps it. Nothing repaints while idle."""
@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 import re
 
-from PySide6.QtCore import QEasingCurve, QLineF, QPointF, QRectF, Qt, QVariantAnimation
+from PySide6.QtCore import QEasingCurve, QLineF, QPointF, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QWidget
 
@@ -19,7 +19,9 @@ from .ui_style import _fade, _path, colors, ink
 LAYERS = {"F.Cu": "#C83434", "B.Cu": "#4D7FC4", "In1.Cu": "#7FC87F", "In2.Cu": "#CE7D2C"}
 OTHER_LAYER = "#C8A2D8"
 MAX_NET_PADS = 200      # ponytail: O(n^2) spanning tree per net; bigger nets (planes) get no unrouted lines
+MAX_LIT_PADS = 12       # a finding's net is lit up to this size; +3V3 and GND would light the whole board
 MAX_DRAWN = 2500        # segments; bigger routes appear at once instead of growing
+TONES = ("info", "saving", "warning", "error")   # least to most serious
 ROUND = re.compile(r"round (\d+): (\d+) nets in conflict")
 
 
@@ -116,19 +118,27 @@ def _growth(plan):
 
 
 class BoardView(QWidget):
-    """Board drawing with a line below that says what the copper is. Read-only."""
+    """Board drawing with an optional state line. Read-only; `picked` reports a click on a marked part."""
+    picked = Signal(str)
+
     def __init__(self, parent=None, height=230, hint=""):
         super().__init__(parent)
         self.setMinimumHeight(height)
         self.hint = hint
         self.pads, self.places, self.outline, self.nets = [], {}, (), []   # places: reference -> pad corners
         self._plan, self._rows, self._vias, self.applied = None, [], [], False
-        self.rounds, self.state = [], ("", "")
+        self.found = {}
+        self.marks, self.focus_refs, self.focus_nets = {}, (), ()
+        self.rounds, self.state, self.lit = [], ("", ""), set()
         self._cache = self._copper = None
-        self.grown = 1.0
+        self.sizes = {}
+        self.grown = self.landed = 1.0
         self.draw = QVariantAnimation(self, duration=650, startValue=0.0, endValue=1.0)
         self.draw.setEasingCurve(QEasingCurve.Type.InOutQuad)
         self.draw.valueChanged.connect(self._grow)
+        self.land = QVariantAnimation(self, duration=360, startValue=0.0, endValue=1.0)
+        self.land.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.land.valueChanged.connect(self._land)
 
     # ---- what is shown --------------------------------------------------------------------
     @property
@@ -144,7 +154,9 @@ class BoardView(QWidget):
                 nets.setdefault(net, []).append(centre)
                 self.places.setdefault(part.reference, []).extend(corners)
         self.nets = [(net, line) for net, points in nets.items() if net for line in _unrouted(points)]
+        self.sizes = {net: len(points) for net, points in nets.items()}
         self.outline = tuple(outline or ())
+        self.found, self.marks, self.focus_refs, self.focus_nets = {}, {}, (), ()   # they belong to the old board
         self._changed()
 
     @property
@@ -203,8 +215,32 @@ class BoardView(QWidget):
             self.rounds.append((number, count))
             self.update()
 
+    def set_marks(self, marks):
+        """{reference: severity name}: rings on the parts with findings; they land once."""
+        self.found = marks
+        self.marks = {ref: tone for ref, tone in marks.items() if ref in self.places}
+        self.land.stop()
+        self.landed = 1.0
+        if self.marks and motion_enabled() and self.isVisible():
+            self.landed = 0.0
+            self.land.start()
+        self.setAccessibleDescription(f"{len(self.marks)} parts with findings")
+        self.update()
+
+    def focus(self, refs=(), nets=()):
+        """Point at one finding's parts and nets; everything else steps back."""
+        refs = tuple(ref for ref in refs if ref in self.places)
+        if (refs, tuple(nets)) != (self.focus_refs, self.focus_nets):
+            self.focus_refs, self.focus_nets = refs, tuple(nets) if refs else ()
+            self.lit = {net for net in self.focus_nets if self.sizes.get(net, 0) <= MAX_LIT_PADS}
+            self.update()
+
     def _grow(self, value):
         self.grown = float(value)
+        self.update()
+
+    def _land(self, value):
+        self.landed = float(value)
         self.update()
 
     def _changed(self):
@@ -219,8 +255,9 @@ class BoardView(QWidget):
         self._cache = self._copper = None
 
     def hideEvent(self, event):
-        self.draw.stop()
-        self.grown = 1.0
+        for run in (self.draw, self.land):
+            run.stop()
+        self.grown = self.landed = 1.0
         super().hideEvent(event)
 
     # ---- drawing --------------------------------------------------------------------------
@@ -230,11 +267,13 @@ class BoardView(QWidget):
         if not points:
             return None
         xs, ys = [p[0] for p in points], [p[1] for p in points]
-        area = QRectF(14, 12, max(self.width() - 28, 1), max(self.height() - 54, 1))
+        foot = 30 if self.hint else 0   # the route drawing has a state line, the findings map does not
+        area = QRectF(14, 12, max(self.width() - 28, 1), max(self.height() - 24 - foot, 1))
         scale = min(area.width() / max(max(xs) - min(xs), 1), area.height() / max(max(ys) - min(ys), 1), 40)
         move = QTransform()
-        # The board hangs from the top: rows appearing under the drawing never move it.
-        move.translate(area.center().x(), area.top() + (max(ys) - min(ys)) * scale / 2)
+        # With a state line below, the board hangs from the top: rows appearing under the drawing never move it.
+        middle = area.top() + (max(ys) - min(ys)) * scale / 2 if foot else area.center().y()
+        move.translate(area.center().x(), middle)
         move.scale(scale, scale)
         move.translate(-(min(xs) + max(xs)) / 2, -(min(ys) + max(ys)) / 2)
         return move
@@ -273,8 +312,11 @@ class BoardView(QWidget):
         c = colors()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        focusing = bool(self.focus_refs)
         painter.fillPath(_path(self.rect(), 9), c["solid"])
+        painter.setOpacity(.55 if focusing else 1)
         painter.drawPixmap(0, 0, base)
+        painter.setOpacity(1)
         painter.setPen(QPen(c["edge"], 1))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(_path(self.rect(), 9))
@@ -286,10 +328,16 @@ class BoardView(QWidget):
             self._draw_nets(painter, move, c)
             if self._rows:
                 self._draw_copper(painter, move)
+            if self.marks or focusing:
+                self._draw_marks(painter, move, c)
         self._draw_foot(painter, c)
 
     def _draw_nets(self, painter, move, c):
-        if not self.applied:
+        if self.focus_refs:
+            painter.setPen(QPen(_fade(c["focus"], .8), 1.2))
+            painter.drawLines([line for net, (a, b) in self.nets if net in self.lit
+                               for line in (_line(move, a, b),)])
+        elif not self.marks and not self.applied:
             # Each connection gives way to its copper; a net that got none keeps its lines.
             routed = {row[6] for row in self._rows}
             for lines, left in (([_line(move, a, b) for net, (a, b) in self.nets if net in routed], 1 - self.grown),
@@ -342,6 +390,34 @@ class BoardView(QWidget):
                 painter.drawEllipse(centre, max(1, drill * scale / 2), max(1, drill * scale / 2))
         painter.setOpacity(1)
 
+    def _box(self, move, ref):
+        return QPolygonF([move.map(QPointF(*p)) for p in self.places[ref]]).boundingRect().adjusted(-4, -4, 4, 4)
+
+    def _draw_marks(self, painter, move, c):
+        t = self.landed
+        focus = set(self.focus_refs)
+        for ref, tone in sorted(self.marks.items(), key=lambda item: TONES.index(item[1])):
+            if focus and ref not in focus:
+                continue
+            box, colour, grow = self._box(move, ref), ink(tone), (1 - t) * 14
+            loud = tone in ("error", "warning") or bool(focus)
+            painter.setPen(QPen(_fade(colour, t if loud else .75 * t), 2.2 if loud else 1.2))
+            painter.setBrush(_fade(colour, .25 * t) if loud else Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(box.adjusted(-grow, -grow, grow, grow), 4, 4)
+        taken = []
+        font = painter.font()
+        font.setBold(True)
+        painter.setFont(font)
+        for ref in self.focus_refs[:12]:   # name the parts the open finding is about
+            box, width = self._box(move, ref), painter.fontMetrics().horizontalAdvance(ref) + 8
+            tag = QRectF(min(box.right() + 3, self.width() - width - 6), box.center().y() - 8, width, 16)
+            if any(tag.intersects(other) for other in taken):
+                tag.moveTop(box.bottom() + 2)
+            taken.append(tag)
+            painter.fillPath(_path(tag, 4), _fade(c["solid"], .9))
+            painter.setPen(c["fg"])
+            painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, ref)
+
     def _draw_foot(self, painter, c):
         text, tone = self.state
         y, font = self.height() - 28, painter.font()
@@ -376,6 +452,14 @@ class BoardView(QWidget):
             high = max(1.5, 46 * n / most)
             painter.setBrush(c["focus"] if i == len(shown) - 1 else _fade(c["focus"], .4))
             painter.drawRect(QRectF(x + 11 * i, base - high, 8, high))
+
+    def mousePressEvent(self, event):
+        move = self._cache[1] if self._cache else None
+        if move is not None:
+            for ref in self.marks:
+                if self._box(move, ref).adjusted(-4, -4, 4, 4).contains(event.position()):
+                    return self.picked.emit(ref)
+        super().mousePressEvent(event)
 
 
 def _copper_pen(layer, width):

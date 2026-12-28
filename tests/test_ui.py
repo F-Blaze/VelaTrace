@@ -1032,6 +1032,35 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertTrue(window.stale_note.isHidden())
         self.assertEqual(window.totals.text(), summary)
 
+    def test_the_map_marks_findings_of_an_open_board_and_opens_them(self):
+        from velatrace import ui
+        from velatrace.findings import Finding, Severity
+        from velatrace.models import DesignSnapshot, Pin
+        window = self.launch()
+        self.read_fixture(window)
+        window.resize(600, 860)
+        self.assertTrue(window.board_map.isHidden())  # a netlist has no positions
+        parts = tuple(Component(ref, "1k", "R", (Pin("1", "A", position_mm=(x, 0.0)), Pin("2", "B", position_mm=(x + 1, 0.0))),
+                                position_mm=(x, 0.0)) for ref, x in (("R1", 0.0), ("R2", 5.0)))
+        found = [Finding("a.b", Severity.INFO, "Note", ("R1",)), Finding("c.d", Severity.ERROR, "Bad", ("R1", "R2"), ("A",))]
+        reader = SimpleNamespace(read_board=lambda copper=False: DesignSnapshot(parts, "board"), version=(10, 0, 6))
+        window.source.setCurrentIndex(0)
+        with patch.object(ui.KiCadReader, "connect", return_value=reader), patch.object(window, "check_design", return_value=found):
+            window.load_design()
+            self.settle(window)
+        self.assertFalse(window.board_map.isHidden())
+        self.assertEqual(window.board_map.marks, {"R1": "error", "R2": "error"})
+        window.board_map.picked.emit("R1")
+        card = window.finding_cards[0]
+        self.assertTrue(card.open and card.finding.title == "Bad")
+        self.assertEqual(window.board_map.focus_refs, ("R1", "R2"))
+        window.resize(600, 640)
+        self.app.processEvents()
+        self.assertTrue(window.board_map.isHidden())
+        window.restart_audit()
+        self.settle(window)
+        self.assertFalse(window.board_map.has_board)
+
     def test_repeated_references_on_an_open_board_are_explained_in_full(self):
         from velatrace import ui
         from velatrace.models import DesignSnapshot, Pin

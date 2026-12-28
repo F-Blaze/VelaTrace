@@ -116,6 +116,10 @@ and illustrative cost. The headline above the list reads like
 `3 errors · 2 warnings · est. $0.42/board saving`. A reserved hook
 (`MainWindow.zoom_to_part`) will add a **Show in KiCad** link per finding.
 
+For an open board, a map above the list marks the parts with findings; the row under the pointer, focused
+or open names its parts and lights nets of up to 12 pads. Clicking a marked part opens its most serious
+finding. Saved files have no positions, so they have no map; it also hides below 700 px window height.
+
 **Explain with AI (optional)** starts the provider flow below, with the findings as
 context. The small description box is optional and locked once AI starts;
 **New audit** clears findings, temporary annotations and the AI pass. Inference

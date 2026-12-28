@@ -4,6 +4,8 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from velatrace import ui_effects
@@ -72,6 +74,24 @@ class BoardTests(unittest.TestCase):
                      "Routing · round 2: 3 nets in conflict, 0 connections blocked", "Routing · tidy-up: 7 nets shortened"):
             view.progress(line)
         self.assertEqual(view.rounds, [(1, 7), (2, 3)])
+
+    def test_marks_and_pointing_at_a_finding(self):
+        view = BoardView()
+        view.resize(500, 160)
+        view.set_board(DesignSnapshot((part("R1", 0, 0), part("R2", 9, 4)), "ipc-pcb"))
+        view.set_marks({"R1": "error", "R2": "saving", "R9": "info"})  # R9 is not on the board
+        self.assertEqual(set(view.marks), {"R1", "R2"})
+        self.assertEqual(view.accessibleDescription(), "2 parts with findings")
+        view.focus(("R1", "R9"), ("N",))
+        self.assertEqual((view.focus_refs, view.lit), (("R1",), {"N"}))
+        view.grab()
+        picked = []
+        view.picked.connect(picked.append)
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=view._box(view._cache[1], "R2").center().toPoint())
+        self.assertEqual(picked, ["R2"])
+        view.set_board(DesignSnapshot((part("C1", 0, 0),), "ipc-pcb"))
+        self.assertEqual((view.marks, view.focus_refs), ({}, ()))
+        view.grab()
 
     def test_a_new_route_never_keeps_the_copper_of_the_last_one(self):
         canvas = RouteCanvas()

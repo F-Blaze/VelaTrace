@@ -181,7 +181,7 @@ class EdgeFade(_Overlay):
 
 class EmptyState(_Overlay):
     """What to do next, or why there is nothing to show: a title and a few lines."""
-    READY = ("Check a design", "Pick a source above. Findings show up here.")
+    READY = ("Check a design", "Pick a source above. For an open board, a map marks the parts with findings.")
     title, text, tone = *READY, ""
 
     def say(self, title=READY[0], text=READY[1], tone=""):
