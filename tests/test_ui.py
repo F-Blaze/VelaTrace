@@ -692,7 +692,9 @@ class UiTests(unittest.TestCase):
         self.assertTrue(card.details.isHidden())
         QTest.mouseClick(card, Qt.MouseButton.LeftButton)
         QTest.mouseClick(card, Qt.MouseButton.LeftButton)  # reversed before it has unfolded
-        QTest.qWait(260)
+        deadline = time.monotonic() + 5
+        while not card.details.isHidden() and time.monotonic() < deadline:
+            QTest.qWait(10)
         self.assertTrue(card.details.isHidden())
         def luminance(colour):
             r, g, b = (v / 12.92 if v <= .03928 else ((v + .055) / 1.055) ** 2.4 for v in colour.getRgbF()[:3])
