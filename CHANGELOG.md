@@ -9,6 +9,9 @@
 - The findings list starts with the result, groups findings in one panel per severity, and sets the fix
   apart from the evidence. Severity headings are readable in the light theme. Findings can be reached with
   Tab, opened with Enter or Space, and have names for screen readers.
+- The Route page starts with the router and **Route board** in one row, like the Audit page. The approve
+  and reject row appears only when there is a preview, and **Approve anyway…** only when DRC errors block
+  a complete route.
 - After **Check design** on an open board, a map of the board marks the parts with findings. Point at or
   open a finding to see its parts named; click a marked part to open its finding.
 - The route preview shows your board: pads, board edge, unrouted connections, vias, and copper in the

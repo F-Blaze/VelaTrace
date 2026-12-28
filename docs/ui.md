@@ -23,7 +23,8 @@ discarded (the routing session's generation counter). If DRC fails, or the board
 changed between drawing the preview and validating it, the preview is removed and
 the route cannot be approved. Closing waits for a running DRC check.
 
-**Approve anyway…** is a separate, red, non-default button, enabled
+The approve and reject controls are shown only while there is a preview to decide on.
+**Approve anyway…** is a separate, red, non-default button, shown and enabled
 only when a complete preview (zero unconnected items) is blocked by known DRC
 findings. Its confirmation lists the blocking count and the first five DRC issue
 types, states that copper will be written despite them, and defaults to Cancel.

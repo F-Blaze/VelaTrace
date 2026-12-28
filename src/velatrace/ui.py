@@ -944,6 +944,30 @@ class MainWindow(QMainWindow):
         self.route_page = QWidget()
         route_layout = QVBoxLayout(self.route_page)
         route_layout.setContentsMargins(0, 0, 0, 0)
+        self.step_strip = StepStrip()
+        # Every router goes through the same preview -> KiCad DRC -> Approve gate.
+        picker = QHBoxLayout()
+        self.router_select = tip(GlideSelect(), "Vela-routing is the default. Every router shows a preview and "
+                                 "runs KiCad DRC; nothing touches the board until you click Approve.")
+        self.router_select.setAccessibleName("Router")
+        self.router_select.activated.connect(lambda index: self.select_router(self.router_select.itemData(index)))
+        picker.addWidget(self.router_select, 1)
+        # One click reads the open board, checks it, exports its DSN and routes it.
+        self.route_button = tip(QPushButton("Route board"), "")
+        self.route_button.setObjectName("primary")
+        self.route_button.clicked.connect(self.route)
+        picker.addWidget(self.route_button)
+        route_layout.addLayout(picker)
+        self.router_note = InlineHint()
+        route_layout.addWidget(self.router_note)
+        constraints = QHBoxLayout()
+        self.constraint_line = label(muted=True)
+        constraints.addWidget(self.constraint_line, 1)
+        edit = tip(QPushButton("Edit…"), "Session and universal constraints")
+        edit.setObjectName("textButton")
+        edit.clicked.connect(self.open_constraints)
+        constraints.addWidget(edit, alignment=Qt.AlignmentFlag.AlignTop)
+        route_layout.addLayout(constraints)
         rule = QHBoxLayout()
         self.route_prompt = QLineEdit()
         self.route_prompt.setPlaceholderText("Optional rule, e.g. keep traces away from headers")
@@ -953,32 +977,7 @@ class MainWindow(QMainWindow):
         proposal.clicked.connect(self.propose)
         rule.addWidget(proposal)
         route_layout.addLayout(rule)
-        constraints = QHBoxLayout()
-        self.constraint_line = label(muted=True)
-        constraints.addWidget(self.constraint_line, 1)
-        edit = tip(QPushButton("Edit…"), "Session and universal constraints")
-        edit.setObjectName("textButton")
-        edit.clicked.connect(self.open_constraints)
-        constraints.addWidget(edit, alignment=Qt.AlignmentFlag.AlignTop)
-        route_layout.addLayout(constraints)
-        self.step_strip = StepStrip()
         route_layout.addWidget(self.step_strip)
-        # Every router goes through the same preview -> KiCad DRC -> Approve gate.
-        picker = QHBoxLayout()
-        picker.addWidget(label("Router"))
-        self.router_select = tip(GlideSelect(), "Vela-routing is the default. Every router shows a preview and "
-                                 "runs KiCad DRC; nothing touches the board until you click Approve.")
-        self.router_select.activated.connect(lambda index: self.select_router(self.router_select.itemData(index)))
-        picker.addWidget(self.router_select)
-        picker.addStretch()
-        route_layout.addLayout(picker)
-        self.router_note = InlineHint()
-        route_layout.addWidget(self.router_note)
-        # One click reads the open board, checks it, exports its DSN and routes it.
-        self.route_button = tip(QPushButton("Route board"), "")
-        self.route_button.setObjectName("primary")
-        self.route_button.clicked.connect(self.route)
-        route_layout.addWidget(self.route_button)
         # Fallback only, shown when KiCad cannot export the DSN automatically.
         self.import_button = QPushButton("Load DSN exported from KiCad…")
         self.import_button.clicked.connect(self.load_dsn)
@@ -988,10 +987,14 @@ class MainWindow(QMainWindow):
         self.route_summary = label()  # errors and blocking messages only; info goes to note()
         self.route_summary.hide()
         route_layout.addWidget(self.route_summary)
+        self.decision = QWidget()   # shown only while there is a preview to decide on
+        decision = QVBoxLayout(self.decision)
+        decision.setContentsMargins(0, 0, 0, 0)
+        route_layout.addWidget(self.decision)
         self.reason = QLineEdit()
         self.reason.setPlaceholderText("Why reject? (required)")
-        route_layout.addWidget(self.reason)
-        row = QHBoxLayout()
+        row, reject = QHBoxLayout(), QHBoxLayout()
+        reject.addWidget(self.reason, 1)
         self.reject_button = tip(QPushButton("Reject"), "Remove the preview; a reason is required")
         self.reject_button.clicked.connect(self.reject_route)
         # Deliberately not the primary action: enabled only when DRC findings block approval.
@@ -999,14 +1002,15 @@ class MainWindow(QMainWindow):
                                          "Write the copper despite DRC errors, after a confirmation")
         self.approve_anyway_button.setObjectName("danger")
         self.approve_anyway_button.clicked.connect(self.approve_anyway_route)
-        self.approve_button = tip(QPushButton("4 · Approve and apply copper"),
+        self.approve_button = tip(QPushButton("Approve and apply copper"),
                                   "One backed-up KiCad commit; Undo in KiCad reverts it. Save in KiCad afterwards.")
         self.approve_button.setObjectName("primary")
         self.approve_button.clicked.connect(self.approve_route)
-        row.addWidget(self.reject_button)
+        reject.addWidget(self.reject_button)
+        row.addWidget(self.approve_button, 1)
         row.addWidget(self.approve_anyway_button)
-        row.addWidget(self.approve_button)
-        route_layout.addLayout(row)
+        decision.addLayout(row)
+        decision.addLayout(reject)
         # Validation details can grow, and small displays must still expose the
         # approval controls without forcing the whole window off screen.
         self.route_scroll = QScrollArea()
@@ -1156,6 +1160,9 @@ class MainWindow(QMainWindow):
             RoutingStage.PREVIEW, RoutingStage.SHORTFALL, RoutingStage.NEEDS_REASON, RoutingStage.VALIDATING}
             else "No preview to reject.")
         set_primary(self.route_button, not approvable)
+        self.approve_anyway_button.setVisible(bool(validated and report.drc_violations))
+        self.decision.setVisible(session is not None and session.stage in {
+            RoutingStage.PREVIEW, RoutingStage.SHORTFALL, RoutingStage.NEEDS_REASON, RoutingStage.VALIDATING})
         # Current step: 4 once approval is possible; 3 while DRC runs or blocks; 2 while the preview
         # is drawn; otherwise 1 (idle, exporting or routing).
         staged = session.stage if session is not None else None

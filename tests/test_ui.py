@@ -359,6 +359,27 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(self.window.canvas.state, (text, "good" if state == "done" else "bad"))
                 self.assertIn("decision" if state == "done" else "blocked", self.window.status.text())
 
+    def test_the_decision_appears_only_with_a_preview_to_decide_on(self):
+        from velatrace.routing import ValidationReport, plan_digest
+        window = self.window
+        window.refresh_actions()
+        self.assertTrue(window.decision.isHidden())
+        for violations in (0, 2):
+            with self.subTest(violations=violations):
+                *_, release = self.start_route(lambda dsn, plan, _: ValidationReport(
+                    plan_digest(plan), violations, 0, board_digest=dsn.ticket.board_digest))
+                self.assertFalse(window.decision.isHidden())  # reject stays possible while DRC runs
+                self.assertFalse(window.approve_button.isEnabled())
+                self.assertTrue(window.approve_anyway_button.isHidden())
+                release.set()
+                self.wait_drc()
+                self.assertEqual(window.approve_button.isEnabled(), violations == 0)
+                self.assertEqual(window.approve_anyway_button.isHidden(), violations == 0)
+        window.reason.setText("no")
+        window.reject_button.click()
+        self.wait_idle()
+        self.assertTrue(window.decision.isHidden())
+
     def test_leaving_the_route_page_takes_the_preview_off_the_drawing(self):
         *_, release = self.start_route()
         release.set()
