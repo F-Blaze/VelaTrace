@@ -154,8 +154,10 @@ private copy of the live board text and saved project, with a private
 `KICAD_CONFIG_HOME`. The complete numeric constraint list is shown beside
 **Route board**; each click confirms it (Ctrl+Enter also works). Vela-routing and the preview run on the service worker; candidate CLI
 DRC follows on its own background worker.
-The panel draws a separate dashed-violet preview for each used copper layer;
-board graphics are dashed on `User.9`, whose color remains under KiCad's control.
+The panel draws the board as KiCad sent it (pads, Edge.Cuts, unrouted connections) with the route in the
+layer colours of KiCad's default theme: see-through while it is a preview, solid once applied. Vela-routing
+reports its nets in conflict after each round; the panel shows one bar per round. Edges drawn inside a
+footprint are not shown. In KiCad, board graphics are dashed on `User.9`, whose color remains under KiCad's control.
 Set that user layer to violet manually if desired. Preview failure disables
 approval. Verified counts and completion are shown without inventing percentages.
 Reject requires a reason; manually adjust numeric constraints before retrying.

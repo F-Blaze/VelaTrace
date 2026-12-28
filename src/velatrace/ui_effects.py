@@ -29,20 +29,9 @@ def _mix(a, b, t):
     return QColor.fromRgbF(*(x + (y - x) * t for x, y in zip(a.getRgbF(), b.getRgbF())))
 
 
-def paint_dot_grid(painter, rect, color, pitch=12):
-    """Faint static dots, 1.2 px, one per `pitch` pixels."""
-    painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor(color), 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    painter.drawPoints(QPolygonF([QPointF(x, y)
-                                  for x in range(rect.left() + pitch // 2, rect.right(), pitch)
-                                  for y in range(rect.top() + pitch // 2, rect.bottom(), pitch)]))
-    painter.restore()
-
-
 class StepStrip(QWidget):
     """Route · Preview · KiCad DRC · Approve. set_step(n): n is the current step (1-4);
-    earlier steps show a tick, later ones are muted outlines; 0 means nothing started."""
+    earlier steps show a tick, later ones are muted outlines; 0 means nothing started, 5 all done."""
     NAMES = ("Route", "Preview", "KiCad DRC", "Approve")
 
     def __init__(self, parent=None):
@@ -61,11 +50,11 @@ class StepStrip(QWidget):
         self.update()
 
     def set_step(self, n):
-        n = max(0, min(4, n))
+        n = max(0, min(5, n))
         if n == self.step:
             return
         self.step = n
-        self.setAccessibleDescription(f"Step {n}: {self.NAMES[n - 1]}" if n else "Not started")
+        self.setAccessibleDescription("All steps done" if n == 5 else f"Step {n}: {self.NAMES[n - 1]}" if n else "Not started")
         self._fade.stop()
         if motion_enabled() and self.isVisible():
             self._fade.setStartValue(self._pos)

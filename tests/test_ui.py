@@ -281,6 +281,8 @@ class UiTests(unittest.TestCase):
         self.window.safety.show_preview.assert_not_called()
         self.assertEqual(session.stage, RoutingStage.APPROVED)
         self.assertIsNone(self.window.canvas.plan)
+        self.assertTrue(self.window.canvas.applied)  # the copper stays in view, now solid
+        self.assertEqual(self.window.step_strip.step, 5)
         self.assertFalse(self.window.preview_shown)
         self.assertFalse(self.window.approve_button.isEnabled())
         self.assertIn("Applied 1 copper track segments and 0 vias on B.Cu", self.window.canvas.toolTip())
@@ -350,10 +352,21 @@ class UiTests(unittest.TestCase):
             with self.subTest(text=text):
                 *_, release = self.start_route(answer(violations, unconnected))
                 self.assertEqual(self.window.loader.state, "working")  # the preview is drawn, DRC has not answered
+                self.assertEqual(self.window.canvas.state[1], "wait")
                 release.set()
                 self.wait_drc()
                 self.assertEqual(self.window.loader.state, state)
-                self.assertEqual(self.window.status.text(), text)
+                self.assertEqual(self.window.canvas.state, (text, "good" if state == "done" else "bad"))
+                self.assertIn("decision" if state == "done" else "blocked", self.window.status.text())
+
+    def test_leaving_the_route_page_takes_the_preview_off_the_drawing(self):
+        *_, release = self.start_route()
+        release.set()
+        self.wait_drc()
+        self.window.run_command("/autoroute_exit")
+        self.wait_idle()
+        self.assertIsNone(self.window.canvas.plan)
+        self.assertEqual(self.window.canvas.state, ("", ""))
 
     def test_the_loader_stops_when_a_route_is_rejected_during_drc(self):
         *_, release = self.start_route()

@@ -59,8 +59,9 @@ from .sexpr import parse
 from .tokens import LocalChatTokenizer
 from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
+from .ui_board import BoardView, board_outline
 from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
-                         motion_enabled, paint_dot_grid, progress as hover_progress, reveal, set_motion, track_hover)
+                         motion_enabled, progress as hover_progress, reveal, set_motion, track_hover)
 from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader, StarButton
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
@@ -594,50 +595,16 @@ class FindingCard(QFrame):
         painter.drawPolyline([QPointF(-2, -4), QPointF(2, 0), QPointF(-2, 4)])
 
 
-class RouteCanvas(QWidget):
+class RouteCanvas(BoardView):
+    """The route on the board, and a line that says what that copper is. A click shows the details."""
     def __init__(self):
-        super().__init__()
-        self.plan = None
-        self.setMinimumHeight(230)
+        super().__init__(height=230, hint="Route board reads the open board from KiCad and shows the route here. "
+                                          "Nothing is written until you approve.")
+        self.setAccessibleName("Routing preview")
 
     def mousePressEvent(self, event):
         if self.toolTip():
             QToolTip.showText(QCursor.pos(), self.toolTip(), self)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), self.palette().base())
-        dots = QColor(self.palette().text().color())
-        dots.setAlpha(36)
-        paint_dot_grid(painter, self.rect(), dots)
-        if not self.plan:
-            painter.setPen(self.palette().text().color())
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Route preview")
-            return
-        tracks = self.plan.tracks
-        if not tracks:
-            return
-        layers = list(self.plan.layers_used)
-        for index, layer in enumerate(layers):
-            selected = [track for track in tracks if track.layer == layer]
-            if not selected:
-                continue
-            points = [point for track in selected for point in track.points_mm]
-            min_x, max_x = min(p[0] for p in points), max(p[0] for p in points)
-            min_y, max_y = min(p[1] for p in points), max(p[1] for p in points)
-            width = self.width() / len(layers)
-            scale = min((width - 36) / max(max_x - min_x, 1),
-                        (self.height() - 60) / max(max_y - min_y, 1))
-            painter.setPen(QColor(ACCENT))
-            painter.drawText(int(index * width + 18), 25, layer)
-            painter.setPen(QPen(QColor(ACCENT), 2, Qt.PenStyle.DashLine))
-            def point(value):
-                return QPointF(index * width + 18 + (value[0] - min_x) * scale,
-                               45 + (max_y - value[1]) * scale)
-            for track in selected:
-                for start, end in zip(track.points_mm, track.points_mm[1:]):
-                    painter.drawLine(point(start), point(end))
 
 
 class ConstraintsDialog(QDialog):
@@ -761,6 +728,7 @@ class MainWindow(QMainWindow):
         self.audit = self.pricing = self.routing = self.router = None
         self.reader = self.safety = self.validator = self.writer = None
         self.ticket = self.snapshot = None
+        self.board_outline, self._drawn = (), None  # board edge of the last export; the design on the drawing
         # The audit's own design read; self.snapshot belongs to routing.
         self.audit_snapshot: DesignSnapshot | None = None
         self.findings: list[Finding] = []
@@ -1095,7 +1063,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(glass_stylesheet(tokens))
         install().set_tokens(tokens)  # after the stylesheet: it restores widget palettes when it repolishes
         self._tokens = tokens
-        for effect in (self.backdrop, self.step_strip, self.edge_fade, self.empty):
+        for effect in (self.backdrop, self.step_strip, self.edge_fade, self.empty, self.canvas):
             effect.set_tokens(tokens)
 
     def refresh_badge(self):
@@ -1108,7 +1076,6 @@ class MainWindow(QMainWindow):
         self.route_summary.hide()
         self.route_summary.setText("")
         self.canvas.setToolTip(text)
-        self.canvas.setAccessibleName("Routing preview")
         self.canvas.setAccessibleDescription(text)
 
     def blocking(self, text, details=""):
@@ -1170,7 +1137,7 @@ class MainWindow(QMainWindow):
         # Current step: 4 once approval is possible; 3 while DRC runs or blocks; 2 while the preview
         # is drawn; otherwise 1 (idle, exporting or routing).
         staged = session.stage if session is not None else None
-        self.step_strip.set_step(4 if approvable else 3 if self.preview_shown and staged in (
+        self.step_strip.set_step(5 if staged == RoutingStage.APPROVED else 4 if approvable else 3 if self.preview_shown and staged in (
             RoutingStage.VALIDATING, RoutingStage.PREVIEW) else 2 if staged == RoutingStage.VALIDATING else 1)
 
     def check_design(self, snapshot):
@@ -1265,7 +1232,15 @@ class MainWindow(QMainWindow):
         if message.split(" · ")[0] != self._work_title.split(" · ")[0] and self._work_started is not None:
             self._work_started = time.monotonic()
         self._work_title = message
+        if self.mode == Mode.ROUTING:
+            if self.snapshot is not None and self.snapshot is not self._drawn and message.startswith("Routing"):
+                self.draw_board(self.snapshot, self.board_outline)
+            self.canvas.progress(message)
         self.update_work_status()
+
+    def draw_board(self, snapshot, outline=()):
+        self._drawn = snapshot
+        self.canvas.set_board(snapshot, outline)
 
     @Slot()
     def update_work_status(self):
@@ -1517,6 +1492,8 @@ class MainWindow(QMainWindow):
             if self.router is not None:
                 self.router.close()
             self.settings, self.router, self.router_key, self.ready = settings, router, key, True
+            if not self.canvas.applied:
+                self.canvas.clear()
             self.routing, self.preview_shown = None, False  # The session holds the old router; its preview is cleared.
             self.reader = self.safety = self.validator = self.writer = None
             self.ticket = self.snapshot = None
@@ -1658,6 +1635,8 @@ class MainWindow(QMainWindow):
             self.audit_step.setToolTip("Checked on this computer; nothing was sent."
                                        + (" Unsaved edits are not included." if choice else ""))
             self.results_current()
+            self.canvas.clear()
+            self.draw_board(self.audit_snapshot if choice == 0 else None)  # files carry no positions
             self.reset_ai()
             self.status.setText("Check finished.")
         self.check_started()
@@ -2020,8 +1999,7 @@ class MainWindow(QMainWindow):
 
     def invalidate_visible_preview(self):
         self.preview_shown = False
-        self.canvas.plan = None
-        self.canvas.update()
+        self.canvas.clear()
         self.note("Constraints changed; reroute.")
         self.refresh_badge()
         self.refresh_actions()
@@ -2035,6 +2013,8 @@ class MainWindow(QMainWindow):
             self.set_mode_buttons(target)
             self.pages.setCurrentIndex(1 if target == Mode.ROUTING else 0)
             self.preview_shown = False
+            if not self.canvas.applied:
+                self.canvas.clear()  # the preview goes with the mode; copper that was applied stays
             def operation(_):
                 if self.safety:
                     self.safety.clear_preview()
@@ -2108,6 +2088,7 @@ class MainWindow(QMainWindow):
         root = parse(text, kicad=True)
         project, _ = project_context(snapshot.path)
         problems, self._preflight_notes = preflight(root, snapshot, project)
+        self.board_outline = board_outline(root)
         if problems:
             raise ValidationError("\n".join(problems))
         if cancel.is_set():
@@ -2157,6 +2138,7 @@ class MainWindow(QMainWindow):
             fingerprint = self.constraints.fingerprint
             cancel = self._cancel = threading.Event()
             self.preview_shown = False
+            self.canvas.clear()
             def operation(_):
                 emit = self.executor.progress.emit
                 started = time.monotonic()
@@ -2187,7 +2169,6 @@ class MainWindow(QMainWindow):
                     f"{plan.trace_count} traces · {len(plan.vias)} vias · {', '.join(plan.layers_used)}. "
                     f"{self._route_timing}. Preview only ({self.safety.preview_layer_name}). Checking DRC…" + "".join(" " + note for note in notes))
                 self.canvas.plan = plan
-                self.canvas.update()
                 self.check_drc(self.routing, self.validator, plan, generation, snapshot)
                 if cancel.is_set():  # Clicked after the last in-worker check.
                     QTimer.singleShot(0, self.cancel_route)
@@ -2206,8 +2187,7 @@ class MainWindow(QMainWindow):
         elif self.routing is not None and self.routing.stage == RoutingStage.VALIDATING:
             self.routing.cancel()
             self.preview_shown = False
-            self.canvas.plan = None
-            self.canvas.update()
+            self.canvas.clear()
             self.run_work("Removing the cancelled preview", lambda _: self.safety.clear_preview(),
                           lambda _: self.note("Cancelled; the board is unchanged."))
         self.refresh_actions()
@@ -2225,6 +2205,7 @@ class MainWindow(QMainWindow):
         self._drc_pending += 1
         self.status.setStyleSheet("")
         self.status.setText("Checking DRC…")
+        self.canvas.set_state("Preview only. KiCad DRC is still checking it.", "wait")
         self.status.setToolTip("Approve unlocks when it finishes. Keep KiCad unchanged.")
         self.drc_executor.jobs.put(operation)
 
@@ -2239,8 +2220,7 @@ class MainWindow(QMainWindow):
             return
         if report is None:
             self.preview_shown = False
-            self.canvas.plan = None
-            self.canvas.update()
+            self.canvas.clear()
             message = "DRC could not validate this route: " + error
             self.loader.finish(False)
             self.show_error(message)
@@ -2258,8 +2238,9 @@ class MainWindow(QMainWindow):
                               timing + f" Preview only: {self.safety.preview_layer_name} graphics do not change copper.")
             good = session.stage == RoutingStage.PREVIEW and report.drc_violations == 0
             self.loader.finish(good)
+            self.canvas.set_state(drc_verdict(session.stage, report), "good" if good else "bad")
             if self.worker is None:
-                self.status.setText(drc_verdict(session.stage, report))
+                self.status.setText("Ready for your decision." if good else "Approval is blocked.")
                 self.status.setToolTip("")
         self.refresh_actions()
 
@@ -2268,8 +2249,7 @@ class MainWindow(QMainWindow):
             self.routing.reject(self.reason.text())
             self.preview_shown = False
             def done(_):
-                self.canvas.plan = None
-                self.canvas.update()
+                self.canvas.clear()
                 self.note("Rejected: " + self.routing.rejection_reason + ".")
             self.run_work("Clearing preview", lambda _: self.safety.clear_preview(), done)
         except Exception as exc:
@@ -2307,9 +2287,11 @@ class MainWindow(QMainWindow):
             return time.monotonic() - started
         def done(elapsed):
             self.preview_shown = False
-            self.canvas.plan = None
-            self.canvas.update()
+            self.canvas.clear()
             plan = self.routing.plan
+            self.canvas.show_applied(plan)
+            self.canvas.set_state("Applied to your board despite DRC errors. Fix them before manufacturing." if drc_override
+                                  else "Applied to your board. Save in KiCad to keep it.", "bad" if drc_override else "good")
             override = (f" Applied despite {self.routing.report.drc_violations} DRC issue(s); the override is "
                         "recorded in the backup journal." if drc_override else "")
             self.note(f"Applied {plan.trace_count} copper track segments and {len(plan.vias)} vias "
@@ -2318,6 +2300,7 @@ class MainWindow(QMainWindow):
             self._confirmed = not drc_override
             self.status.setText("Copper applied. Press B to refill any copper pours, review, then save in KiCad (Undo reverts it).")
         def failed(message):
+            self.canvas.set_state("Not confirmed. Check KiCad before you try again.", "bad")
             self.blocking("Copper application was not confirmed; check KiCad before retrying. " + message,
                           "The panel keeps the previous preview; the live outcome may be uncertain.")
         self.run_work("Applying copper", operation, done, failed)

@@ -9,6 +9,10 @@
 - The findings list starts with the result, groups findings in one panel per severity, and sets the fix
   apart from the evidence. Severity headings are readable in the light theme. Findings can be reached with
   Tab, opened with Enter or Space, and have names for screen readers.
+- The route preview shows your board: pads, board edge, unrouted connections, vias, and copper in the
+  layer colours of KiCad's default theme, all at one scale. A line under it always says whether the copper
+  is a preview, blocked, or applied. Applied copper stays in view.
+- While Vela-routing works, one bar per round shows how many nets are still in conflict.
 - A small star button at the top of the window opens VelaTrace's GitHub page in your browser.
 
 ### Fixed
