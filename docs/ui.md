@@ -110,8 +110,9 @@ through `kicad-cli`, or a previously exported KiCad XML netlist, then click
 **Check design**. The built-in checks run locally with no key and no dialog
 (picking a saved file is the confirmation that it is saved; the step line notes
 that unsaved edits are not included). Findings are grouped under Errors,
-Warnings, Savings and Info with a colored bar and a one-line title; clicking a
-card expands its evidence, fix and illustrative cost. The summary line reads like
+Warnings, Savings and Info, one panel each with a colored spine and one row per
+finding; clicking a row, or Tab and then Enter or Space, opens its evidence, fix
+and illustrative cost. The headline above the list reads like
 `3 errors · 2 warnings · est. $0.42/board saving`. A reserved hook
 (`MainWindow.zoom_to_part`) will add a **Show in KiCad** link per finding.
 

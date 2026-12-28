@@ -21,8 +21,8 @@ DEFAULTS = dict(fg="#EEF4FA", muted="#9DB7CC", solid="#101826", edge="rgba(255,2
                 accent_soft="rgba(45,212,191,56)", shadow="rgba(0,0,0,90)")
 DANGER = QColor("#D45A67")
 # Severity text per theme (dark, light), each at least 4.5:1 on the lightest and darkest part of its backdrop.
-INKS = {"error": ("#FF9C9C", "#B42318"), "warning": ("#FBBF24", "#854D0E"), "saving": ("#34D399", "#04674A"),
-        "info": ("#93C5FD", "#1D4ED8")}
+INKS = {"error": ("#FFB3B3", "#B42318"), "warning": ("#FBBF24", "#854D0E"), "saving": ("#4ADEA8", "#04674A"),
+        "info": ("#A5D0FF", "#1D4ED8")}
 PILL = "#2563EB"  # rubber switch thumb: deep blue, white text on it stays >= 4.5:1
 _OUT, _BACK = QEasingCurve(QEasingCurve.Type.OutCubic), QEasingCurve(QEasingCurve.Type.OutBack)
 S = QStyle.StateFlag

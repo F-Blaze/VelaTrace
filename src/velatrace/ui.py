@@ -16,7 +16,8 @@ import time
 import uuid
 from queue import Queue
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot, QStandardPaths, QTimer, QUrl
+from PySide6.QtCore import (QEasingCurve, QPointF, Qt, QThread, QVariantAnimation, Signal, Slot, QStandardPaths, QTimer,
+                            QUrl)
 from PySide6.QtGui import (QCursor, QColor, QDesktopServices, QPainter, QPen, QFontDatabase, QKeySequence, QPalette,
                            QShortcut)
 from PySide6.QtWidgets import (
@@ -59,16 +60,15 @@ from .tokens import LocalChatTokenizer
 from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
 from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
-                         paint_dot_grid, reveal, set_motion)
+                         motion_enabled, paint_dot_grid, progress as hover_progress, reveal, set_motion, track_hover)
 from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader, StarButton
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
-from .ui_style import INKS, SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
+from .ui_style import (INKS, SegmentedSwitch, SpotlightCard, _path as rounded, colors, ink, install, qcolor,
+                       system_dark)
 
 BUCKET_COLORS = {"critical": "#F87171", "important": "#FBBF24",
                  "nice-to-have": "#60A5FA", "redundant": "#67E8F9"}
-SEVERITY_COLORS = {Severity.ERROR: "#F87171", Severity.WARNING: "#FBBF24",
-                   Severity.SAVING: "#34D399", Severity.INFO: "#60A5FA"}
 SEVERITY_GROUPS = ((Severity.ERROR, "Errors"), (Severity.WARNING, "Warnings"),
                    (Severity.SAVING, "Savings"), (Severity.INFO, "Info"))
 NO_REMOVAL = "Suggestions only. Components are never removed automatically."
@@ -104,6 +104,7 @@ def glass_stylesheet(t: dict) -> str:
         QDialog, QMessageBox {{background:{t['frost']}}}
         QLabel#muted {{color:{t['muted']}}}
         QLabel#title {{font-size:20px; font-weight:700; color:{t['fg']}}}
+        QLabel#headline {{font-size:16px; font-weight:600; color:{t['fg']}}}
         QLabel#error {{color:{t['error']}}}
         QScrollArea {{border:0}}
         QTextEdit > QWidget {{background:transparent}}
@@ -426,8 +427,58 @@ class ComponentCard(SpotlightCard):
         super().mouseReleaseEvent(event)
 
 
-class FindingCard(SpotlightCard):
-    """One rule finding: the title up front; evidence, fix and cost when expanded.
+class FindingGroup(QFrame):
+    """One severity: a heading, then its findings as rows of a single panel with one colour spine."""
+    def __init__(self, severity, heading, parent=None):
+        super().__init__(parent)
+        self.tone = severity.value
+        self.rows = QVBoxLayout(self)
+        self.rows.setContentsMargins(4, 30, 1, 1)
+        self.rows.setSpacing(0)
+        self.heading = label(heading)
+        self.heading.setParent(self)
+        self.heading.move(16, 7)
+        font = self.heading.font()
+        font.setBold(True)
+        self.heading.setFont(font)
+        self._ink = None
+
+    def paintEvent(self, event):
+        c, colour = colors(), ink(self.tone)
+        if self._ink != colour:   # the theme changed since the last paint
+            self._ink = colour
+            self.heading.setStyleSheet(f"color:{colour.name()}")
+            self.heading.adjustSize()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = rounded(self.rect(), 9)
+        painter.fillPath(path, c["card"])
+        painter.save()
+        painter.setClipPath(path)
+        painter.fillRect(0, 0, 4, self.height(), colour)
+        painter.restore()
+        painter.setPen(QPen(c["edge"], 1))
+        painter.drawPath(path)
+
+
+class FindingDetails(QWidget):
+    """Evidence, fix and cost; plain text. text() gives all of it."""
+    def __init__(self, evidence, fix, cost, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 5, 24, 6)
+        layout.setSpacing(6)
+        self.parts = [label(evidence, muted=True), label("Fix: " + fix) if fix else None, label(cost, muted=True)]
+        self.parts = [part for part in self.parts if part is not None and part.text()]
+        for part in self.parts:
+            layout.addWidget(part)
+
+    def text(self):
+        return "\n\n".join(part.text() for part in self.parts)
+
+
+class FindingCard(QFrame):
+    """One rule finding: the title up front; evidence, fix and cost when opened by click, Enter or Space.
 
     `locate` is the hook for zooming KiCad to the involved parts; no button is
     shown until that exists. Design text stays plain text."""
@@ -436,17 +487,16 @@ class FindingCard(SpotlightCard):
         self.finding = finding
         self.setObjectName("card")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        outer = QHBoxLayout(self)
-        bar = QFrame()
-        bar.setFixedWidth(4)
-        bar.setStyleSheet(f"background:{SEVERITY_COLORS[finding.severity]}; border-radius:2px")
-        outer.addWidget(bar)
-        body = QVBoxLayout()
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName(f"{finding.severity.value.capitalize()}: {finding.title}")
+        self.setAccessibleDescription("Closed. Press Enter to open.")
+        self.keyboard, self.turn = False, 0.0
+        track_hover(self)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(12, 7, 10, 7)
+        body.setSpacing(0)
         row = QHBoxLayout()
         self.title = label(finding.title)
-        font = self.title.font()
-        font.setBold(True)
-        self.title.setFont(font)
         row.addWidget(self.title, 1)
         if finding.rule in BETA_RULES:
             self.beta = label("beta", muted=True)
@@ -458,11 +508,9 @@ class FindingCard(SpotlightCard):
             amount = f"{sign}${abs(finding.cost_delta):.2f}"
             cost = f"Cost: {amount}/board (illustrative)"
             row.addWidget(label(amount, muted=True))
-        self.chevron = label("+", muted=True)
-        row.addWidget(self.chevron)
+        row.addSpacing(20)  # the chevron is painted here
         body.addLayout(row)
-        self.details = label("\n\n".join(text for text in (
-            finding.evidence, "Fix: " + finding.fix if finding.fix else "", cost) if text), muted=True)
+        self.details = FindingDetails(finding.evidence, finding.fix, cost)
         self.details.setVisible(False)
         body.addWidget(self.details)
         if locate is not None and finding.refs:
@@ -470,13 +518,80 @@ class FindingCard(SpotlightCard):
             button.setObjectName("textButton")
             button.clicked.connect(lambda: locate(finding.refs))
             body.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        outer.addLayout(body, 1)
+        self.unfold = QVariantAnimation(self, duration=160)
+        self.unfold.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.unfold.valueChanged.connect(self._unfold)
+        self.unfold.finished.connect(self._settle)
+        self.open = False
+
+    def set_open(self, on, animate=True):
+        if on == self.open:
+            return
+        self.open = on
+        self.setAccessibleDescription("Open. " + self.details.text() if on else "Closed. Press Enter to open.")
+        self.unfold.stop()   # a second click turns it round from where it is
+        if animate and motion_enabled() and self.isVisible():
+            self.details.setMaximumHeight(int(self.turn * self._full()))
+            self.details.setVisible(True)
+            self.unfold.setStartValue(self.turn)
+            self.unfold.setEndValue(1.0 if on else 0.0)
+            self.unfold.start()
+        else:
+            self.turn = 1.0 if on else 0.0
+            self._settle()
+
+    def _full(self):
+        width = max(self.width() - 22, 50)
+        return self.details.layout().heightForWidth(width) if self.details.layout().hasHeightForWidth() else self.details.sizeHint().height()
+
+    def _unfold(self, value):
+        self.turn = float(value)
+        self.details.setMaximumHeight(int(self.turn * self._full()))
+        self.update()
+
+    def _settle(self):
+        self.details.setMaximumHeight(16777215)
+        self.details.setVisible(self.open)
+        self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.details.setVisible(self.details.isHidden())
-            self.chevron.setText("+" if self.details.isHidden() else "−")
+            self.set_open(not self.open)
         super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and not event.modifiers():
+            return self.set_open(not self.open, animate=False)
+        if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            return self.focusNextPrevChild(event.key() == Qt.Key.Key_Down)
+        super().keyPressEvent(event)
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.keyboard = event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        c, hover = colors(), hover_progress(self) or 0.0
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(c["edge"], 1))   # the hairline belongs to the row, so rows read as one list
+        painter.drawLine(0, 0, self.width(), 0)
+        if hover or self.open:
+            fill = QColor(c["card_hover"])
+            fill.setAlphaF(fill.alphaF() * max(hover, .6 if self.open else 0))
+            painter.fillRect(self.rect(), fill)
+        if self.hasFocus() and self.keyboard:
+            painter.setPen(QPen(c["focus"], 2))
+            painter.drawPath(rounded(self.rect().adjusted(1, 1, -1, -1), 6))
+        painter.setPen(QPen(c["muted"], 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.translate(self.width() - 18, 7 + self.title.height() / 2)
+        painter.rotate(90 * self.turn)
+        painter.drawPolyline([QPointF(-2, -4), QPointF(2, 0), QPointF(-2, 4)])
 
 
 class RouteCanvas(QWidget):
@@ -504,7 +619,6 @@ class RouteCanvas(QWidget):
         if not tracks:
             return
         layers = list(self.plan.layers_used)
-        from PySide6.QtCore import QPointF
         for index, layer in enumerate(layers):
             selected = [track for track in tracks if track.layer == layer]
             if not selected:
@@ -760,6 +874,11 @@ class MainWindow(QMainWindow):
         self.restart_button.clicked.connect(self.restart_audit)
         source.addWidget(self.restart_button)
         audit_layout.addLayout(source)
+        # The answer first, then what it covers.
+        self.totals = tip(label(), NO_REMOVAL)
+        self.totals.setObjectName("headline")
+        self.totals.hide()
+        audit_layout.addWidget(self.totals)
         self.audit_step = label(READY_STEP, muted=True)
         audit_layout.addWidget(self.audit_step)
         self.stale_note = InlineHint()   # after a failed check, older results never pass for this one's
@@ -781,9 +900,6 @@ class MainWindow(QMainWindow):
         self.edge_fade = EdgeFade(self.scroll)
         self.empty = EmptyState(self.scroll)
         audit_layout.addWidget(self.scroll, 1)
-        self.totals = tip(label(muted=True), NO_REMOVAL)
-        self.totals.hide()
-        audit_layout.addWidget(self.totals)
         # Only the optional AI pass uses the description; it never blocks the checks.
         self.description = QTextEdit()
         self.description.setAcceptRichText(False)
@@ -1810,24 +1926,26 @@ class MainWindow(QMainWindow):
         for title, findings in (("Light checks", self.findings), ("Heavy checks", self.heavy_findings)):
             if findings is None:
                 continue
-            self.card_layout.addWidget(label(title, muted=True))
+            if self.heavy_findings is not None:   # one list needs no title of its own
+                self.card_layout.addWidget(label(title, muted=True))
             if title == "Light checks" and self.hidden_experimental:
                 self.card_layout.addWidget(label(experimental_note(self.hidden_experimental), muted=True))
             if title == "Heavy checks" and findings:
                 self.card_layout.addWidget(label(HEAVY_NOTE, muted=True))
             if not findings:
-                self.card_layout.addWidget(label("No issues found.", muted=True))
+                self.card_layout.addWidget(label("No issues found." if self.heavy_findings is not None else
+                    "The built-in checks found nothing to report. They do not replace KiCad's ERC and DRC or your own review.",
+                    muted=True))
             for severity, heading in SEVERITY_GROUPS:
                 rows = [item for item in findings if item.severity == severity]
                 if not rows:
                     continue
-                header = label(f"{heading} · {len(rows)}")
-                header.setStyleSheet(f"color:{SEVERITY_COLORS[severity]}; font-weight:600")
-                self.card_layout.addWidget(header)
+                group = FindingGroup(severity, f"{heading} · {len(rows)}")
                 for finding in rows:
                     card = FindingCard(finding, locate)
                     self.finding_cards.append(card)
-                    self.card_layout.addWidget(card)
+                    group.rows.addWidget(card)
+                self.card_layout.addWidget(group)
 
     def render_cards(self):
         classified = bool(self.audit and self.audit.stage == AuditStage.CLASSIFIED)

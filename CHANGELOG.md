@@ -6,6 +6,9 @@
 - `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
   80% bar. Its findings still show as Info notes, now tagged "beta", and **Setup → Hide beta checks**
   hides them. What the check reports has not changed.
+- The findings list starts with the result, groups findings in one panel per severity, and sets the fix
+  apart from the evidence. Severity headings are readable in the light theme. Findings can be reached with
+  Tab, opened with Enter or Space, and have names for screen readers.
 - A small star button at the top of the window opens VelaTrace's GitHub page in your browser.
 
 ### Fixed

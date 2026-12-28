@@ -673,6 +673,45 @@ class UiTests(unittest.TestCase):
         self.assertFalse(card.details.isHidden())
         self.assertIn("Fix:", card.details.text())
 
+    def test_a_finding_opens_from_the_keyboard_and_says_so(self):
+        from PySide6.QtGui import QColor
+        from velatrace.findings import Finding, Severity
+        from velatrace.ui import FindingGroup
+        from velatrace.ui_style import colors, ink
+        card = FindingCard(Finding("x.y", Severity.ERROR, "R1 is wrong", ("R1",), evidence="Because.", fix="Change it."))
+        group = FindingGroup(Severity.ERROR, "Errors · 1")
+        group.rows.addWidget(card)
+        group.show()
+        self.assertEqual(card.accessibleName(), "Error: R1 is wrong")
+        self.assertTrue(card.focusPolicy() & Qt.FocusPolicy.TabFocus)
+        QTest.keyClick(card, Qt.Key.Key_Return)
+        self.assertFalse(card.details.isHidden())
+        self.assertEqual(card.turn, 1.0)  # no animation from the keyboard
+        self.assertIn("Change it.", card.accessibleDescription())
+        QTest.keyClick(card, Qt.Key.Key_Space)
+        self.assertTrue(card.details.isHidden())
+        QTest.mouseClick(card, Qt.MouseButton.LeftButton)
+        QTest.mouseClick(card, Qt.MouseButton.LeftButton)  # reversed before it has unfolded
+        QTest.qWait(260)
+        self.assertTrue(card.details.isHidden())
+        def luminance(colour):
+            r, g, b = (v / 12.92 if v <= .03928 else ((v + .055) / 1.055) ** 2.4 for v in colour.getRgbF()[:3])
+            return .2126 * r + .7152 * g + .0722 * b
+        self.window.show()
+        self.window.resize(600, 860)
+        self.app.processEvents()
+        for theme in ("Light", "Dark"):
+            self.window.apply_theme(theme)
+            image, panel = self.window.backdrop._render().toImage(), colors()["card"]
+            for y in range(110, 700, 40):  # where the list can be: a panel over the painted backdrop
+                for x in range(20, 580, 40):
+                    under, k = image.pixelColor(x, y), panel.alphaF()
+                    seen = luminance(QColor.fromRgbF(*(u + (p - u) * k for u, p in zip(under.getRgbF()[:3], panel.getRgbF()))))
+                    for severity in Severity:
+                        low, high = sorted((luminance(ink(severity.value)), seen))
+                        self.assertGreaterEqual((high + .05) / (low + .05), 4.5, (theme, severity, x, y))
+        group.close()
+
     def test_gate_experimental_note_and_setting(self):
         from PySide6.QtWidgets import QLabel
         from velatrace.audit_rules import experimental_note
@@ -1013,7 +1052,7 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertEqual(calls, [False])
         self.assertTrue(window.heavy_button.isEnabled())
         self.assertIsNone(window.heavy_findings)
-        self.assertIn("Light checks", self.heading_texts(window))
+        self.assertNotIn("Light checks", self.heading_texts(window))  # one list needs no title of its own
         self.assertNotIn("Heavy checks", self.heading_texts(window))
 
     def test_heavy_checks_render_under_their_own_heading_and_reset_on_recheck(self):
