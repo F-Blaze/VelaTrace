@@ -1,0 +1,52 @@
+"""Throwaway: start the real PCB Editor on a GitHub Windows runner and drive VelaTrace against it."""
+import glob, io, json, os, shutil, subprocess, sys, tarfile, time
+from pathlib import Path
+KICAD = Path(r"C:\Program Files\KiCad\10.0"); W = Path(os.environ["RUNNER_TEMP"]) / "vt"; REPO = Path.cwd()
+POINT = '\t\t(point\n\t\t\t(at 0 0)\n\t\t\t(size 1.27)\n\t\t\t(layer "F.Fab")\n\t\t\t(uuid "003f6866-2363-4c7b-88fe-69f24d38ff01")\n\t\t)\n'
+def say(*a): print(f"[{time.strftime('%T')}]", *a, flush=True)
+def shot(name):
+    subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -A System.Windows.Forms,System.Drawing;$b=[Windows.Forms.SystemInformation]::VirtualScreen;"
+        "$i=New-Object Drawing.Bitmap $b.Width,$b.Height;[Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);"
+        f"$i.Save('{W / (name + '.png')}')"], timeout=60)
+def boards(root):
+    demo = REPO / "examples/velatrace-demo"
+    shutil.copytree(demo, root / "demo"); shutil.copytree(demo, root / "demo point")
+    p = root / "demo point/velatrace-demo.kicad_pcb"; s = p.read_bytes().decode().replace("\r\n", "\n")
+    at = s.index('(property "Reference" "U3"'); end = s.index('\t\t(pad "', at)   # where KiCad itself writes it: before U3's pads
+    p.write_bytes((s[:end] + POINT + s[end:]).encode())
+    pic = glob.glob(str(KICAD / "share/kicad/demos/pic_programmer")); say("pic_programmer demo:", pic)
+    if pic: shutil.copytree(pic[0], root / "pic")
+def profile(root):
+    c = root / "config/10.0"; c.mkdir(parents=True)
+    (c / "kicad_common.json").write_text(json.dumps({"api": {"enable_server": True, "interpreter_path": ""}, "meta": {"version": 6},
+        "do_not_show_again": {"data_collection_prompt": True, "update_check_prompt": True}, "session": {"remember_open_files": False}}))
+    t = (KICAD / "share/kicad/template").as_posix()
+    for kind, file in (("fp", "fp-lib-table"), ("sym", "sym-lib-table"), ("design_block", "design-block-lib-table")):
+        (c / file).write_text(f'({kind}_lib_table\n\t(version 7)\n\t(lib (name "KiCad") (type "Table") (uri "{t}/{file}") (options "") (descr "x"))\n)\n')
+def main(tag, runs):
+    root = W / tag; root.mkdir(parents=True); boards(root); profile(root)
+    env = {**os.environ, "KICAD_CONFIG_HOME": str(root / "config"), "KICAD_DOCUMENTS_HOME": str(root / "docs"), "KICAD_CACHE_HOME": str(root / "cache"), "WXTRACE": "KICAD_API", "PYTHONIOENCODING": "utf-8"}
+    plugin = root / "docs/KiCad/10.0/plugins/VelaTrace"; plugin.mkdir(parents=True)
+    tarfile.open(fileobj=io.BytesIO(subprocess.run(["git", "archive", tag], check=True, capture_output=True).stdout)).extractall(plugin)
+    failed = False
+    for folder, mode in runs:
+        board = next((root / folder).glob("*.kicad_pcb"), None) if (root / folder).is_dir() else None
+        if board is None: say("no board", folder); failed = True; continue
+        say("=====", tag, folder, mode); log = open(W / f"{tag.replace('/', '_')}-{folder}.log".replace(" ", "_"), "w")
+        editor = subprocess.Popen([str(KICAD / "bin/pcbnew.exe"), str(board)], env=env, stdout=log, stderr=log)
+        python = None; end = time.time() + 420
+        while time.time() < end:   # KiCad builds the plugin's environment itself on the first start
+            found = glob.glob(str(root / "cache/**/com.fblaze.velatrace/Scripts/python.exe"), recursive=True)
+            if found and subprocess.run([found[0], "-c", "import kipy, numpy, PySide6.QtWidgets, sys; from kipy import KiCad; print(KiCad(timeout_ms=5000).get_board().name)"],
+                                        env=env, capture_output=True, timeout=60).returncode == 0: python = found[0]; break
+            time.sleep(3)
+        shot(f"{tag}-{folder}".replace(" ", "_"))
+        if python is None:
+            say("KiCad's API or environment never became ready; editor exit code:", editor.poll(), "envs:", glob.glob(str(root / "cache/**/com.fblaze.velatrace/*"), recursive=True)); failed = True
+        else:
+            say("environment built by KiCad:", python)
+            try: failed |= bool(subprocess.run([python, str(REPO / "exp/scenario.py"), str(plugin), str(board), mode], env=env, timeout=400).returncode)
+            except subprocess.TimeoutExpired: say("scenario timed out"); shot("timeout"); failed = True
+        editor.kill(); editor.wait(); time.sleep(2)
+    say("#####", tag, "FAILED STEPS" if failed else "ALL PASS")
+if __name__ == "__main__": main(sys.argv[1], [r.split(":") for r in sys.argv[2:]])
