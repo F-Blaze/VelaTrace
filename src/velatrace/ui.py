@@ -1197,8 +1197,10 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
+            shown = "" if self.stale_note.isHidden() else self.stale_note.text()
             save_report(path, render_report(self.audit_snapshot, list(self.findings), version=__version__,
                                                   heavy=self.heavy_findings,
+                                                  outdated=" ".join(note for note in (OLD_CHECK, OLD_HEAVY) if note in shown),
                                                   hidden_experimental=self.hidden_experimental))
         except OSError as exc:
             self.show_error(f"Could not save report: {exc}")

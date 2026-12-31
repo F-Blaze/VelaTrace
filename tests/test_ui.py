@@ -1073,6 +1073,21 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertNotIn("Copper unread", window.stale_note.text())
         self.assertIn("KiCad is closed", window.stale_note.text())
 
+    def test_a_report_saved_after_a_failed_check_says_its_results_are_old(self):
+        window = self.launch()
+        target = Path(self.config) / "report.html"
+        def saved():
+            with patch("velatrace.ui.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+                window.export_report()
+            return target.read_text(encoding="utf-8")
+        self.fail_check_then_heavy(window)
+        report = saved()
+        self.assertIn("results below are from an earlier check", report)
+        self.assertIn("heavy results below are from an earlier run", report)
+        self.assertNotIn("KiCad is closed", report)  # reasons can name folders; the report is made to be shared
+        self.open_board_audit(window)
+        self.assertNotIn("out of date", saved())
+
     def test_the_map_marks_findings_of_an_open_board_and_opens_them(self):
         from velatrace import ui
         from velatrace.findings import Finding, Severity

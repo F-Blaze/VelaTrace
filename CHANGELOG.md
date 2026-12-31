@@ -36,7 +36,8 @@
   to read.
 - When **Check design** fails, results of an earlier check are now marked as old and the reason is shown
   next to them. Before, an old "No issues found" stayed on screen as if it were current. A failed heavy
-  check after that adds its own reason and no longer replaces this note.
+  check after that adds its own reason and no longer replaces this note, and **Save report** writes the
+  same warning at the top of the file.
 - One Undo after **Approve and apply copper** now returns the board to how it was before **Route
   board**. Before, it removed the copper but drew the dashed preview lines again, and saving kept
   them in the board file.
