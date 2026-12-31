@@ -20,6 +20,9 @@ DEFAULTS = dict(fg="#EEF4FA", muted="#9DB7CC", solid="#101826", edge="rgba(255,2
                 card="rgba(255,255,255,18)", card_hover="rgba(255,255,255,28)", field="rgba(255,255,255,14)",
                 accent_soft="rgba(45,212,191,56)", shadow="rgba(0,0,0,90)")
 DANGER = QColor("#D45A67")
+# Severity text per theme (dark, light), each at least 4.5:1 on the lightest and darkest part of its backdrop.
+INKS = {"error": ("#FFB3B3", "#B42318"), "warning": ("#FBBF24", "#854D0E"), "saving": ("#4ADEA8", "#04674A"),
+        "info": ("#A5D0FF", "#1D4ED8")}
 PILL = "#2563EB"  # rubber switch thumb: deep blue, white text on it stays >= 4.5:1
 _OUT, _BACK = QEasingCurve(QEasingCurve.Type.OutCubic), QEasingCurve(QEasingCurve.Type.OutBack)
 S = QStyle.StateFlag
@@ -36,6 +39,12 @@ def qcolor(text):
 
 def colors():
     return _current.c if _current else {key: qcolor(value) for key, value in DEFAULTS.items()}
+
+
+def ink(name):
+    """Readable text colour for a severity on the current theme; any other name is the normal text colour."""
+    c = colors()
+    return QColor(INKS[name][c["fg"].lightness() < 128]) if name in INKS else c["fg"]
 
 
 def system_dark():
@@ -183,7 +192,7 @@ class VelaStyle(QProxyStyle):
     def set_tokens(self, tokens):
         self.c = {key: qcolor(value) for key, value in tokens.items() if key in DEFAULTS}
         for widget in QApplication.allWidgets():
-            if isinstance(widget, QPushButton) and widget.objectName() == "textButton":
+            if isinstance(widget, QPushButton) and widget.objectName() in ("textButton", "danger"):
                 self.tint(widget)
         for widget in QApplication.topLevelWidgets():
             widget.update()
@@ -193,7 +202,7 @@ class VelaStyle(QProxyStyle):
         name = button.objectName()
         if name == "seg" and button.isChecked():
             return _tint(button, "white", "#EAF1FF")  # stays ≥4.5:1 on the pill even while locked
-        _tint(button, {"primary": "white", "textButton": self._link(), "danger": DANGER}.get(name))
+        _tint(button, {"primary": "white", "textButton": self._link(), "danger": ink("error")}.get(name))
 
     def _link(self):
         """Accent for text buttons, shifted per theme so it keeps 4.5:1 on the glass."""
@@ -236,10 +245,18 @@ class VelaStyle(QProxyStyle):
         if kind == T.CT_PushButton:
             if widget is not None and widget.objectName() == "seg":
                 return QSize(max(size.width() + 12, 64), 26)
+            if widget is not None and widget.objectName() == "textButton":  # as wide as its words, so lefts line up
+                return QSize(option.fontMetrics.horizontalAdvance(option.text) + 8, max(size.height(), 28))
             return QSize(size.width() + 10, max(size.height() + 8, 32))
         if kind in (T.CT_ComboBox, T.CT_LineEdit, T.CT_SpinBox):
             return QSize(size.width() + (12 if kind == T.CT_ComboBox else 0), max(size.height(), 30))
         return size
+
+    def subElementRect(self, element, option, widget=None):
+        rect = super().subElementRect(element, option, widget)
+        if element == QStyle.SubElement.SE_LineEditContents and option.rect.width() > 60:
+            return rect.adjusted(7, 0, -7, 0)  # text clear of the rounded corners
+        return rect
 
     def subControlRect(self, control, option, sub, widget=None):
         C, SC = QStyle.ComplexControl, QStyle.SubControl
@@ -411,6 +428,7 @@ class SegmentedSwitch(QWidget):
         super().__init__(parent)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Mode")
+        self._still = False
         self.keyboard = False  # focus ring only after Tab, not after a click or window activation
         self.buttons = []
         self.pill = QRectF()
@@ -418,7 +436,7 @@ class SegmentedSwitch(QWidget):
         self._row.setContentsMargins(3, 3, 3, 3)
         self._row.setSpacing(0)
         self._from = self._to = QRectF()
-        self._glide = QVariantAnimation(self, duration=420, startValue=0.0, endValue=1.0)
+        self._glide = QVariantAnimation(self, duration=280, startValue=0.0, endValue=1.0)
         self._glide.valueChanged.connect(self._rubber)
 
     def add(self, text):
@@ -432,6 +450,12 @@ class SegmentedSwitch(QWidget):
         self.buttons.append(button)
         return button
 
+    def press(self, button):
+        """Click from the keyboard: the thumb is there at once."""
+        self._still = True
+        button.click()
+        self._still = False
+
     def _target(self):
         checked = [b for b in self.buttons if b.isChecked()]
         return QRectF(checked[0].geometry()) if checked else QRectF()
@@ -439,7 +463,7 @@ class SegmentedSwitch(QWidget):
     def _slide(self, button):
         self._glide.stop()
         target = QRectF(button.geometry())
-        if motion_enabled() and self.isVisible() and not self.pill.isEmpty() and self.pill != target:
+        if motion_enabled() and not self._still and self.isVisible() and not self.pill.isEmpty() and self.pill != target:
             self._from, self._to = QRectF(self.pill), target
             self._glide.start()
         else:
@@ -477,7 +501,7 @@ class SegmentedSwitch(QWidget):
         step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(event.key())
         current = next((i for i, b in enumerate(self.buttons) if b.isChecked()), 0)
         if step and 0 <= current + step < len(self.buttons) and self.buttons[current + step].isEnabled():
-            return self.buttons[current + step].click()
+            return self.press(self.buttons[current + step])
         super().keyPressEvent(event)
 
     def paintEvent(self, event):
@@ -494,12 +518,11 @@ class SegmentedSwitch(QWidget):
             _specular(painter, self.pill, pill, 0, False, colour=PILL)
 
 
-class SpotlightCard(QFrame):
-    """Glass card painted here (crisp antialiased edge) with a soft accent light under the cursor
-    while hovered, drawn below the text. Fill and edge ease with hover."""
+class GlassCard(QFrame):
+    """Glass card painted here (crisp antialiased edge); its fill eases with hover."""
     def __init__(self, parent=None):
         super().__init__(parent)
-        track_hover(self, follow=True)
+        track_hover(self)
 
     def paintEvent(self, event):
         c, hover = colors(), progress(self) or 0.0
@@ -507,13 +530,5 @@ class SpotlightCard(QFrame):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         path = _path(self.rect(), 14)
         painter.fillPath(path, _mix(c["card"], c["card_hover"], hover))
-        if hover > 0 and motion_enabled():
-            light = QRadialGradient(QPointF(self.mapFromGlobal(QCursor.pos())), 150)
-            light.setColorAt(0, _fade(c["focus"], .2 * hover))
-            light.setColorAt(1, _fade(c["focus"], 0))
-            painter.save()
-            painter.setClipPath(path)
-            painter.fillRect(self.rect(), QBrush(light))
-            painter.restore()
-        painter.setPen(QPen(_mix(c["edge"], c["focus"], .5 * hover), 1))
+        painter.setPen(QPen(c["edge"], 1))
         painter.drawPath(path)

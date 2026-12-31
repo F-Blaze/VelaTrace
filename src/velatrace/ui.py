@@ -16,7 +16,8 @@ import time
 import uuid
 from queue import Queue
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot, QStandardPaths, QTimer, QUrl
+from PySide6.QtCore import (QEasingCurve, QEvent, QPointF, Qt, QThread, QVariantAnimation, Signal, Slot, QStandardPaths, QTimer,
+                            QUrl)
 from PySide6.QtGui import (QCursor, QColor, QDesktopServices, QPainter, QPen, QFontDatabase, QKeySequence, QPalette,
                            QShortcut)
 from PySide6.QtWidgets import (
@@ -41,7 +42,7 @@ from .kicad_cli import KiCadCli, sweep_stale_settings
 from .rules_copper import schematic_sync
 from .models import Component, DesignSnapshot, Pin
 from .netlist import read_xml_netlist
-from .report import render_report, save_report
+from .report import REPO_URL, render_report, save_report
 from . import __version__
 from .preflight import preflight
 from .jlc_parts import design_findings
@@ -58,17 +59,18 @@ from .sexpr import parse
 from .tokens import LocalChatTokenizer
 from .theme import saved_kicad_theme
 from .write_safety import BoardSafety, SafeBoardWriter
-from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, ShimmerLabel, StepStrip,
-                         paint_dot_grid, reveal, set_motion)
-from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader
+from .ui_board import BoardView, board_outline
+from .ui_effects import (ACCENT, AuroraBackground, EdgeFade, EmptyState, StepStrip,
+                         motion_enabled, progress as hover_progress, set_motion, system_motion,
+                         track_hover)
+from .ui_micro import TAG, GlideSelect, InlineHint, LatticeLoader, StarButton
 from .ui_updates import BellButton, Toast, UpdatesMenu
 from . import self_update, updates
-from .ui_style import SegmentedSwitch, SpotlightCard, install, qcolor, system_dark
+from .ui_style import (INKS, SegmentedSwitch, GlassCard, _path as rounded, colors, ink, install, qcolor,
+                       system_dark)
 
 BUCKET_COLORS = {"critical": "#F87171", "important": "#FBBF24",
                  "nice-to-have": "#60A5FA", "redundant": "#67E8F9"}
-SEVERITY_COLORS = {Severity.ERROR: "#F87171", Severity.WARNING: "#FBBF24",
-                   Severity.SAVING: "#34D399", Severity.INFO: "#60A5FA"}
 SEVERITY_GROUPS = ((Severity.ERROR, "Errors"), (Severity.WARNING, "Warnings"),
                    (Severity.SAVING, "Savings"), (Severity.INFO, "Info"))
 NO_REMOVAL = "Suggestions only. Components are never removed automatically."
@@ -82,13 +84,13 @@ def theme_tokens(dark: bool) -> dict:
     stay-on-top windows (VelaTrace stays above KiCad), and dark Acrylic renders
     as near-opaque grey. Popups and dialogs stay solid for legibility."""
     if dark:
-        tokens = dict(fg="#EEF4FA", muted="#9DB7CC", disabled="rgba(157,183,204,170)", solid="#101826", rim="rgba(255,255,255,36)",
+        tokens = dict(error=INKS["error"][0], fg="#EEF4FA", muted="#9DB7CC", disabled="rgba(157,183,204,170)", solid="#101826", rim="rgba(255,255,255,36)",
                       edge="rgba(255,255,255,36)", focus="#2DD4BF", accent_soft="rgba(45,212,191,56)",
                       shadow="rgba(0,0,0,110)", card="rgba(255,255,255,18)", card_hover="rgba(255,255,255,28)",
                       field="rgba(255,255,255,14)",
                       frost="qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #16213A, stop:1 #0A0F1A)")
     else:
-        tokens = dict(fg="#0F1B2A", muted="#46627B", disabled="rgba(70,98,123,170)", solid="#F4F8FA", rim="rgba(15,27,42,40)",
+        tokens = dict(error=INKS["error"][1], fg="#0F1B2A", muted="#46627B", disabled="rgba(70,98,123,170)", solid="#F4F8FA", rim="rgba(15,27,42,40)",
                       edge="rgba(15,27,42,48)", focus=ACCENT, accent_soft="rgba(15,118,110,46)",
                       shadow="rgba(15,27,42,60)", card="rgba(255,255,255,150)", card_hover="rgba(255,255,255,200)",
                       field="rgba(255,255,255,170)",
@@ -104,7 +106,8 @@ def glass_stylesheet(t: dict) -> str:
         QDialog, QMessageBox {{background:{t['frost']}}}
         QLabel#muted {{color:{t['muted']}}}
         QLabel#title {{font-size:20px; font-weight:700; color:{t['fg']}}}
-        QLabel#error {{color:#D45A67}}
+        QLabel#headline {{font-size:16px; font-weight:600; color:{t['fg']}}}
+        QLabel#error {{color:{t['error']}}}
         QScrollArea {{border:0}}
         QTextEdit > QWidget {{background:transparent}}
         QLabel:disabled {{color:{t['disabled']}}}
@@ -352,9 +355,12 @@ class SettingsDialog(QDialog):
         advanced.addRow("Output tokens per analysis", self.output_cap)
         self.motion = QCheckBox("Animations")
         self.motion.setChecked(settings.motion)
+        self.motion.setToolTip("Always off while Windows' own animation effects are off "
+                               "(Settings > Accessibility > Visual effects).")
         advanced.addRow(self.motion)
         layout.addStretch()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setObjectName("primary")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -367,7 +373,7 @@ class SettingsDialog(QDialog):
                         router=self.kept.router, skipped_version=self.kept.skipped_version)
 
 
-class ComponentCard(SpotlightCard):
+class ComponentCard(GlassCard):
     """Plain text throughout, including model-supplied text and source fields."""
     def __init__(self, component, function=None, verdict=None, price=None, flag=None,
                  editable=False, parent=None):
@@ -425,27 +431,78 @@ class ComponentCard(SpotlightCard):
         super().mouseReleaseEvent(event)
 
 
-class FindingCard(SpotlightCard):
-    """One rule finding: the title up front; evidence, fix and cost when expanded.
+class FindingGroup(QFrame):
+    """One severity: a heading, then its findings as rows of a single panel with one colour spine."""
+    def __init__(self, severity, heading, parent=None):
+        super().__init__(parent)
+        self.tone = severity.value
+        self.rows = QVBoxLayout(self)
+        self.rows.setContentsMargins(4, 30, 1, 1)
+        self.rows.setSpacing(0)
+        self.heading = label(heading)
+        self.heading.setParent(self)
+        self.heading.move(16, 7)
+        font = self.heading.font()
+        font.setBold(True)
+        self.heading.setFont(font)
+        self._ink = None
+
+    def paintEvent(self, event):
+        c, colour = colors(), ink(self.tone)
+        if self._ink != colour:   # the theme changed since the last paint
+            self._ink = colour
+            self.heading.setStyleSheet(f"color:{colour.name()}")
+            self.heading.adjustSize()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        path = rounded(self.rect(), 9)
+        painter.fillPath(path, c["card"])
+        painter.save()
+        painter.setClipPath(path)
+        painter.fillRect(0, 0, 4, self.height(), colour)
+        painter.restore()
+        painter.setPen(QPen(c["edge"], 1))
+        painter.drawPath(path)
+
+
+class FindingDetails(QWidget):
+    """Evidence, fix and cost; plain text. text() gives all of it."""
+    def __init__(self, evidence, fix, cost, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 5, 24, 6)
+        layout.setSpacing(6)
+        self.parts = [label(evidence, muted=True), label("Fix: " + fix) if fix else None, label(cost, muted=True)]
+        self.parts = [part for part in self.parts if part is not None and part.text()]
+        for part in self.parts:
+            layout.addWidget(part)
+
+    def text(self):
+        return "\n\n".join(part.text() for part in self.parts)
+
+
+class FindingCard(QFrame):
+    """One rule finding: the title up front; evidence, fix and cost when opened by click, Enter or Space.
 
     `locate` is the hook for zooming KiCad to the involved parts; no button is
     shown until that exists. Design text stays plain text."""
+    pointed = Signal(object)  # this finding while its row is hovered, focused or open, else None
+
     def __init__(self, finding: Finding, locate=None, parent=None):
         super().__init__(parent)
         self.finding = finding
         self.setObjectName("card")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        outer = QHBoxLayout(self)
-        bar = QFrame()
-        bar.setFixedWidth(4)
-        bar.setStyleSheet(f"background:{SEVERITY_COLORS[finding.severity]}; border-radius:2px")
-        outer.addWidget(bar)
-        body = QVBoxLayout()
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setAccessibleName(f"{finding.severity.value.capitalize()}: {finding.title}")
+        self.setAccessibleDescription("Closed. Press Enter to open.")
+        self.keyboard, self.turn = False, 0.0
+        track_hover(self)
+        body = QVBoxLayout(self)
+        body.setContentsMargins(12, 7, 10, 7)
+        body.setSpacing(0)
         row = QHBoxLayout()
         self.title = label(finding.title)
-        font = self.title.font()
-        font.setBold(True)
-        self.title.setFont(font)
         row.addWidget(self.title, 1)
         if finding.rule in BETA_RULES:
             self.beta = label("beta", muted=True)
@@ -457,11 +514,9 @@ class FindingCard(SpotlightCard):
             amount = f"{sign}${abs(finding.cost_delta):.2f}"
             cost = f"Cost: {amount}/board (illustrative)"
             row.addWidget(label(amount, muted=True))
-        self.chevron = label("+", muted=True)
-        row.addWidget(self.chevron)
+        row.addSpacing(20)  # the chevron is painted here
         body.addLayout(row)
-        self.details = label("\n\n".join(text for text in (
-            finding.evidence, "Fix: " + finding.fix if finding.fix else "", cost) if text), muted=True)
+        self.details = FindingDetails(finding.evidence, finding.fix, cost)
         self.details.setVisible(False)
         body.addWidget(self.details)
         if locate is not None and finding.refs:
@@ -469,60 +524,106 @@ class FindingCard(SpotlightCard):
             button.setObjectName("textButton")
             button.clicked.connect(lambda: locate(finding.refs))
             body.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
-        outer.addLayout(body, 1)
+        self.unfold = QVariantAnimation(self, duration=160)
+        self.unfold.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.unfold.valueChanged.connect(self._unfold)
+        self.unfold.finished.connect(self._settle)
+        self.open = False
+
+    def set_open(self, on, animate=True):
+        if on == self.open:
+            return
+        self.open = on
+        self.setAccessibleDescription("Open. " + self.details.text() if on else "Closed. Press Enter to open.")
+        self.unfold.stop()   # a second click turns it round from where it is
+        if animate and motion_enabled() and self.isVisible():
+            self.details.setMaximumHeight(int(self.turn * self._full()))
+            self.details.setVisible(True)
+            self.unfold.setStartValue(self.turn)
+            self.unfold.setEndValue(1.0 if on else 0.0)
+            self.unfold.start()
+        else:
+            self.turn = 1.0 if on else 0.0
+            self._settle()
+        self._point()
+
+    def _point(self):
+        self.pointed.emit(self.finding if self.open or self.underMouse() or self.hasFocus() else None)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.pointed.emit(self.finding)
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self._point()
+
+    def _full(self):
+        width = max(self.width() - 22, 50)
+        return self.details.layout().heightForWidth(width) if self.details.layout().hasHeightForWidth() else self.details.sizeHint().height()
+
+    def _unfold(self, value):
+        self.turn = float(value)
+        self.details.setMaximumHeight(int(self.turn * self._full()))
+        self.update()
+
+    def _settle(self):
+        self.details.setMaximumHeight(16777215)
+        self.details.setVisible(self.open)
+        self.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self.details.setVisible(self.details.isHidden())
-            self.chevron.setText("+" if self.details.isHidden() else "−")
+            self.set_open(not self.open)
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and not event.modifiers():
+            return self.set_open(not self.open, animate=False)
+        if event.key() in (Qt.Key.Key_Down, Qt.Key.Key_Up):
+            return self.focusNextPrevChild(event.key() == Qt.Key.Key_Down)
+        super().keyPressEvent(event)
 
-class RouteCanvas(QWidget):
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._point()
+        self.keyboard = event.reason() in (Qt.FocusReason.TabFocusReason, Qt.FocusReason.BacktabFocusReason)
+        self.update()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._point()
+        self.update()
+
+    def paintEvent(self, event):
+        c, hover = colors(), hover_progress(self) or 0.0
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(c["edge"], 1))   # the hairline belongs to the row, so rows read as one list
+        painter.drawLine(0, 0, self.width(), 0)
+        if hover or self.open:
+            fill = QColor(c["card_hover"])
+            fill.setAlphaF(fill.alphaF() * max(hover, .6 if self.open else 0))
+            painter.fillRect(self.rect(), fill)
+        if self.hasFocus() and self.keyboard:
+            painter.setPen(QPen(c["focus"], 2))
+            painter.drawPath(rounded(self.rect().adjusted(1, 1, -1, -1), 6))
+        painter.setPen(QPen(c["muted"], 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.translate(self.width() - 18, 7 + self.title.height() / 2)
+        painter.rotate(90 * self.turn)
+        painter.drawPolyline([QPointF(-2, -4), QPointF(2, 0), QPointF(-2, 4)])
+
+
+class RouteCanvas(BoardView):
+    """The route on the board, and a line that says what that copper is. A click shows the details."""
     def __init__(self):
-        super().__init__()
-        self.plan = None
-        self.setMinimumHeight(230)
+        super().__init__(height=230, hint="Route board reads the open board from KiCad and shows the route here. "
+                                          "Nothing is written until you approve.")
+        self.setAccessibleName("Routing preview")
 
     def mousePressEvent(self, event):
         if self.toolTip():
             QToolTip.showText(QCursor.pos(), self.toolTip(), self)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), self.palette().base())
-        dots = QColor(self.palette().text().color())
-        dots.setAlpha(36)
-        paint_dot_grid(painter, self.rect(), dots)
-        if not self.plan:
-            painter.setPen(self.palette().text().color())
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Route preview")
-            return
-        tracks = self.plan.tracks
-        if not tracks:
-            return
-        layers = list(self.plan.layers_used)
-        from PySide6.QtCore import QPointF
-        for index, layer in enumerate(layers):
-            selected = [track for track in tracks if track.layer == layer]
-            if not selected:
-                continue
-            points = [point for track in selected for point in track.points_mm]
-            min_x, max_x = min(p[0] for p in points), max(p[0] for p in points)
-            min_y, max_y = min(p[1] for p in points), max(p[1] for p in points)
-            width = self.width() / len(layers)
-            scale = min((width - 36) / max(max_x - min_x, 1),
-                        (self.height() - 60) / max(max_y - min_y, 1))
-            painter.setPen(QColor(ACCENT))
-            painter.drawText(int(index * width + 18), 25, layer)
-            painter.setPen(QPen(QColor(ACCENT), 2, Qt.PenStyle.DashLine))
-            def point(value):
-                return QPointF(index * width + 18 + (value[0] - min_x) * scale,
-                               45 + (max_y - value[1]) * scale)
-            for track in selected:
-                for start, end in zip(track.points_mm, track.points_mm[1:]):
-                    painter.drawLine(point(start), point(end))
 
 
 class ConstraintsDialog(QDialog):
@@ -600,6 +701,19 @@ class ConstraintsDialog(QDialog):
             self.owner.show_error(str(exc))
 
 
+def drc_verdict(stage, report):
+    """One line on what KiCad DRC said about a preview; only a complete route without violations sounds good."""
+    def count(number, noun):
+        return f"{number} {noun}" + ("" if number == 1 else "s")
+    if stage == RoutingStage.PREVIEW and report.drc_violations == 0:
+        return "KiCad DRC passed. Not on your board until you approve."
+    if stage == RoutingStage.PREVIEW and report.drc_violations:
+        return "Blocked: " + count(report.drc_violations, "DRC error")
+    if report.unconnected_count:
+        return "Incomplete: " + count(report.unconnected_count, "connection") + " missing"
+    return "Blocked: KiCad could not confirm this route."
+
+
 READY_STEP = "Pick a source, then Check design."
 EXPLAIN = "Explain with AI"
 
@@ -612,6 +726,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, *, demo=False, config_dir=None):
         super().__init__()
+        self._system_motion = system_motion()
         install()
         self.call_on_ui.connect(self.run_on_ui)
         self.setWindowTitle("VelaTrace")
@@ -633,9 +748,11 @@ class MainWindow(QMainWindow):
         self.audit = self.pricing = self.routing = self.router = None
         self.reader = self.safety = self.validator = self.writer = None
         self.ticket = self.snapshot = None
+        self.board_outline, self._drawn = (), None  # board edge of the last export; the design on the drawing
         # The audit's own design read; self.snapshot belongs to routing.
         self.audit_snapshot: DesignSnapshot | None = None
         self.findings: list[Finding] = []
+        self._stale = False  # the newest check failed: the results on screen are an earlier one's
         self.heavy_findings: list[Finding] | None = None  # None until "Run heavy checks" has run
         self.worker = None
         self.executor = Worker(self)
@@ -655,6 +772,7 @@ class MainWindow(QMainWindow):
         self.drc_executor.result.connect(self.drc_finished)
         self.drc_executor.start()
         self._drc_pending = 0
+        self._confirmed = False  # the running job proved something good (router works, copper applied): green check
         self._cancel = None  # threading.Event of the running Route board click
         self._dsn_folder = None  # private copy of the last exported board and DSN
         self._preflight_notes = []
@@ -688,6 +806,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 16, 20, 14)
         layout.setSpacing(10)
         header = QHBoxLayout()
+        header.setSpacing(7)  # the row sets the window's minimum width; keep that under its 600 px start size
         title = label("VelaTrace")
         title.setObjectName("title")
         header.addWidget(title)
@@ -697,7 +816,7 @@ class MainWindow(QMainWindow):
         for mode, text, keys in ((Mode.AUDIT, "Audit", "Ctrl+1"), (Mode.ROUTING, "Route", "Ctrl+2")):
             button = tip(self.mode_switch.add(text), f"{text} mode ({keys})")
             button.clicked.connect(lambda _=False, target=mode: self.switch_mode(target))
-            QShortcut(QKeySequence(keys), self, activated=button.click)
+            QShortcut(QKeySequence(keys), self, activated=lambda target=button: self.mode_switch.press(target))
             self.mode_buttons[mode] = button
         header.addWidget(self.mode_switch)
         self.set_mode_buttons(Mode.AUDIT)
@@ -709,6 +828,10 @@ class MainWindow(QMainWindow):
         self.setup_button = tip(QPushButton("Setup"), "Router paths and AI provider")
         self.setup_button.clicked.connect(self.configure)
         header.addWidget(self.setup_button)
+        self.star = StarButton()
+        tip(self.star, f"{self.star.accessibleName()}\n{REPO_URL}")
+        self.star.clicked.connect(self.open_repository)
+        header.addWidget(self.star)
         self.bell = tip(BellButton(), "Updates and release notes")
         self.bell.clicked.connect(self.open_updates)
         header.addWidget(self.bell)
@@ -739,8 +862,24 @@ class MainWindow(QMainWindow):
         self.restart_button.clicked.connect(self.restart_audit)
         source.addWidget(self.restart_button)
         audit_layout.addLayout(source)
+        # The answer first, then what it covers.
+        self.totals = tip(label(), NO_REMOVAL)
+        self.totals.setObjectName("headline")
+        self.totals.hide()
+        audit_layout.addWidget(self.totals)
         self.audit_step = label(READY_STEP, muted=True)
         audit_layout.addWidget(self.audit_step)
+        self.stale_note = InlineHint()   # after a failed check, older results never pass for this one's
+        self.stale_note.tone = "error"
+        self.stale_note.setObjectName("")  # full-strength text: this one must be read
+        self.stale_note.hide()
+        audit_layout.addWidget(self.stale_note)
+        self.board_map = BoardView(height=130)
+        self.board_map.setMaximumHeight(170)
+        self.board_map.setAccessibleName("Board map")
+        self.board_map.picked.connect(self.open_finding_of)
+        self.board_map.hide()
+        audit_layout.addWidget(self.board_map)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.card_container = QWidget()
@@ -755,14 +894,13 @@ class MainWindow(QMainWindow):
         self.edge_fade = EdgeFade(self.scroll)
         self.empty = EmptyState(self.scroll)
         audit_layout.addWidget(self.scroll, 1)
-        self.totals = tip(label(muted=True), NO_REMOVAL)
-        self.totals.hide()
-        audit_layout.addWidget(self.totals)
         # Only the optional AI pass uses the description; it never blocks the checks.
         self.description = QTextEdit()
         self.description.setAcceptRichText(False)
         self.description.setPlaceholderText("What does the board do? (optional, for AI)")
         self.description.setMaximumHeight(52)
+        self.description.viewport().setAutoFillBackground(False)  # the rounded field shows, not a square inside it
+        self.description.document().setDocumentMargin(7)
         self.description.hide()
         audit_layout.addWidget(self.description)
         buttons = QHBoxLayout()
@@ -810,6 +948,30 @@ class MainWindow(QMainWindow):
         self.route_page = QWidget()
         route_layout = QVBoxLayout(self.route_page)
         route_layout.setContentsMargins(0, 0, 0, 0)
+        self.step_strip = StepStrip()
+        # Every router goes through the same preview -> KiCad DRC -> Approve gate.
+        picker = QHBoxLayout()
+        self.router_select = tip(GlideSelect(), "Vela-routing is the default. Every router shows a preview and "
+                                 "runs KiCad DRC; nothing touches the board until you click Approve.")
+        self.router_select.setAccessibleName("Router")
+        self.router_select.activated.connect(lambda index: self.select_router(self.router_select.itemData(index)))
+        picker.addWidget(self.router_select, 1)
+        # One click reads the open board, checks it, exports its DSN and routes it.
+        self.route_button = tip(QPushButton("Route board"), "")
+        self.route_button.setObjectName("primary")
+        self.route_button.clicked.connect(self.route)
+        picker.addWidget(self.route_button)
+        route_layout.addLayout(picker)
+        self.router_note = InlineHint()
+        route_layout.addWidget(self.router_note)
+        constraints = QHBoxLayout()
+        self.constraint_line = label(muted=True)
+        constraints.addWidget(self.constraint_line, 1)
+        edit = tip(QPushButton("Edit…"), "Session and universal constraints")
+        edit.setObjectName("textButton")
+        edit.clicked.connect(self.open_constraints)
+        constraints.addWidget(edit, alignment=Qt.AlignmentFlag.AlignTop)
+        route_layout.addLayout(constraints)
         rule = QHBoxLayout()
         self.route_prompt = QLineEdit()
         self.route_prompt.setPlaceholderText("Optional rule, e.g. keep traces away from headers")
@@ -819,32 +981,7 @@ class MainWindow(QMainWindow):
         proposal.clicked.connect(self.propose)
         rule.addWidget(proposal)
         route_layout.addLayout(rule)
-        constraints = QHBoxLayout()
-        self.constraint_line = label(muted=True)
-        constraints.addWidget(self.constraint_line, 1)
-        edit = tip(QPushButton("Edit…"), "Session and universal constraints")
-        edit.setObjectName("textButton")
-        edit.clicked.connect(self.open_constraints)
-        constraints.addWidget(edit, alignment=Qt.AlignmentFlag.AlignTop)
-        route_layout.addLayout(constraints)
-        self.step_strip = StepStrip()
         route_layout.addWidget(self.step_strip)
-        # Every router goes through the same preview -> KiCad DRC -> Approve gate.
-        picker = QHBoxLayout()
-        picker.addWidget(label("Router"))
-        self.router_select = tip(GlideSelect(), "Vela-routing is the default. Every router shows a preview and "
-                                 "runs KiCad DRC; nothing touches the board until you click Approve.")
-        self.router_select.activated.connect(lambda index: self.select_router(self.router_select.itemData(index)))
-        picker.addWidget(self.router_select)
-        picker.addStretch()
-        route_layout.addLayout(picker)
-        self.router_note = InlineHint()
-        route_layout.addWidget(self.router_note)
-        # One click reads the open board, checks it, exports its DSN and routes it.
-        self.route_button = tip(QPushButton("Route board"), "")
-        self.route_button.setObjectName("primary")
-        self.route_button.clicked.connect(self.route)
-        route_layout.addWidget(self.route_button)
         # Fallback only, shown when KiCad cannot export the DSN automatically.
         self.import_button = QPushButton("Load DSN exported from KiCad…")
         self.import_button.clicked.connect(self.load_dsn)
@@ -854,10 +991,14 @@ class MainWindow(QMainWindow):
         self.route_summary = label()  # errors and blocking messages only; info goes to note()
         self.route_summary.hide()
         route_layout.addWidget(self.route_summary)
+        self.decision = QWidget()   # shown only while there is a preview to decide on
+        decision = QVBoxLayout(self.decision)
+        decision.setContentsMargins(0, 0, 0, 0)
+        route_layout.addWidget(self.decision)
         self.reason = QLineEdit()
         self.reason.setPlaceholderText("Why reject? (required)")
-        route_layout.addWidget(self.reason)
-        row = QHBoxLayout()
+        row, reject = QHBoxLayout(), QHBoxLayout()
+        reject.addWidget(self.reason, 1)
         self.reject_button = tip(QPushButton("Reject"), "Remove the preview; a reason is required")
         self.reject_button.clicked.connect(self.reject_route)
         # Deliberately not the primary action: enabled only when DRC findings block approval.
@@ -865,14 +1006,15 @@ class MainWindow(QMainWindow):
                                          "Write the copper despite DRC errors, after a confirmation")
         self.approve_anyway_button.setObjectName("danger")
         self.approve_anyway_button.clicked.connect(self.approve_anyway_route)
-        self.approve_button = tip(QPushButton("4 · Approve and apply copper"),
+        self.approve_button = tip(QPushButton("Approve and apply copper"),
                                   "One backed-up KiCad commit; Undo in KiCad reverts it. Save in KiCad afterwards.")
         self.approve_button.setObjectName("primary")
         self.approve_button.clicked.connect(self.approve_route)
-        row.addWidget(self.reject_button)
+        reject.addWidget(self.reject_button)
+        row.addWidget(self.approve_button, 1)
         row.addWidget(self.approve_anyway_button)
-        row.addWidget(self.approve_button)
-        route_layout.addLayout(row)
+        decision.addLayout(row)
+        decision.addLayout(reject)
         # Validation details can grow, and small displays must still expose the
         # approval controls without forcing the whole window off screen.
         self.route_scroll = QScrollArea()
@@ -894,7 +1036,7 @@ class MainWindow(QMainWindow):
         self.cancel_button = QPushButton("Cancel routing")
         self.cancel_button.clicked.connect(self.cancel_route)
         layout.addWidget(self.cancel_button)
-        self.status = ShimmerLabel("Ready.")
+        self.status = label("Ready.")
         self.loader = LatticeLoader()
         self.usage_label = label(muted=True)
         self.usage_label.hide()
@@ -908,6 +1050,12 @@ class MainWindow(QMainWindow):
         self.refresh_badge()
         self.render_cards()
         self.refresh_actions()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and system_motion() != self._system_motion:
+            self._system_motion = system_motion()   # the Windows switch was changed meanwhile
+            set_motion(self.settings.motion)
 
     def set_mode_buttons(self, mode):
         for target, button in self.mode_buttons.items():
@@ -951,7 +1099,7 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(glass_stylesheet(tokens))
         install().set_tokens(tokens)  # after the stylesheet: it restores widget palettes when it repolishes
         self._tokens = tokens
-        for effect in (self.backdrop, self.step_strip, self.edge_fade, self.empty):
+        for effect in (self.backdrop, self.step_strip, self.edge_fade, self.empty, self.board_map, self.canvas):
             effect.set_tokens(tokens)
 
     def refresh_badge(self):
@@ -964,7 +1112,6 @@ class MainWindow(QMainWindow):
         self.route_summary.hide()
         self.route_summary.setText("")
         self.canvas.setToolTip(text)
-        self.canvas.setAccessibleName("Routing preview")
         self.canvas.setAccessibleDescription(text)
 
     def blocking(self, text, details=""):
@@ -975,7 +1122,7 @@ class MainWindow(QMainWindow):
     def show_error(self, message, details=""):
         self.status.setText("Stopped: " + message)
         self.status.setToolTip(details)
-        self.status.setStyleSheet("color:#D45A67")
+        self.status.setStyleSheet(f"color:{self._tokens['error']}")
 
     def refresh_actions(self):
         busy = self.worker is not None
@@ -1023,10 +1170,13 @@ class MainWindow(QMainWindow):
             RoutingStage.PREVIEW, RoutingStage.SHORTFALL, RoutingStage.NEEDS_REASON, RoutingStage.VALIDATING}
             else "No preview to reject.")
         set_primary(self.route_button, not approvable)
+        self.approve_anyway_button.setVisible(bool(validated and report.drc_violations))
+        self.decision.setVisible(session is not None and session.stage in {
+            RoutingStage.PREVIEW, RoutingStage.SHORTFALL, RoutingStage.NEEDS_REASON, RoutingStage.VALIDATING})
         # Current step: 4 once approval is possible; 3 while DRC runs or blocks; 2 while the preview
         # is drawn; otherwise 1 (idle, exporting or routing).
         staged = session.stage if session is not None else None
-        self.step_strip.set_step(4 if approvable else 3 if self.preview_shown and staged in (
+        self.step_strip.set_step(5 if staged == RoutingStage.APPROVED else 4 if approvable else 3 if self.preview_shown and staged in (
             RoutingStage.VALIDATING, RoutingStage.PREVIEW) else 2 if staged == RoutingStage.VALIDATING else 1)
 
     def check_design(self, snapshot):
@@ -1071,6 +1221,7 @@ class MainWindow(QMainWindow):
             return download_catalogue(self.config_dir)
         def success(_):
             self.parts_button.setText("Update JLCPCB parts")
+            self._confirmed = True
             self.status.setText("Parts list updated.")
             if getattr(self, "audit_snapshot", None) is not None:
                 self.findings = self.check_design(self.audit_snapshot)
@@ -1082,7 +1233,6 @@ class MainWindow(QMainWindow):
             return
         self.status.setStyleSheet("")
         self.status.setToolTip("Keep KiCad unchanged until this finishes.")
-        self.status.start()
         self.loader.start()
         self._work_title = title
         self._work_started = time.monotonic()
@@ -1091,6 +1241,7 @@ class MainWindow(QMainWindow):
         self.worker = self.executor
         self._success = success
         self._failure = failure
+        self._confirmed = False
         self.refresh_actions()
         self.executor.jobs.put(operation)
 
@@ -1107,7 +1258,6 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def work_error(self, message):
         self.work_timer.stop()
-        self.status.stop()
         self.loader.finish(ok=False)
         self.show_error(message)
         if self._failure:
@@ -1119,7 +1269,15 @@ class MainWindow(QMainWindow):
         if message.split(" · ")[0] != self._work_title.split(" · ")[0] and self._work_started is not None:
             self._work_started = time.monotonic()
         self._work_title = message
+        if self.mode == Mode.ROUTING:
+            if self.snapshot is not None and self.snapshot is not self._drawn and message.startswith("Routing"):
+                self.draw_board(self.snapshot, self.board_outline)
+            self.canvas.progress(message)
         self.update_work_status()
+
+    def draw_board(self, snapshot, outline=()):
+        self._drawn = snapshot
+        self.canvas.set_board(snapshot, outline)
 
     @Slot()
     def update_work_status(self):
@@ -1130,8 +1288,8 @@ class MainWindow(QMainWindow):
     @Slot()
     def work_finished(self):
         self.work_timer.stop()
-        self.status.stop()
-        self.loader.finish()
+        if not (self._drc_pending and self.routing is not None and self.routing.stage == RoutingStage.VALIDATING):
+            self.loader.finish(self._confirmed or None)  # else: a preview is no result until KiCad DRC has answered
         self._work_started = None
         self.worker = None
         if not self.status.styleSheet():
@@ -1150,6 +1308,12 @@ class MainWindow(QMainWindow):
     def save_settings(self):
         if not self.demo:
             self.settings.save(self.config_dir / "settings.json")
+
+    def open_repository(self):
+        if not QDesktopServices.openUrl(QUrl(REPO_URL)):
+            self.status.setStyleSheet("")
+            self.status.setToolTip("")
+            self.status.setText(f"Could not open your browser. VelaTrace is at {REPO_URL}")
 
     def open_updates(self):
         menu = UpdatesMenu(self.bell, __version__, self.update_info,
@@ -1173,6 +1337,7 @@ class MainWindow(QMainWindow):
                           [("Yes", lambda: self.set_auto_check(True)), ("No", lambda: None)])
             toast.closed.connect(lambda _: updates.auto_check_setting(self.config_dir) is None
                                  and self.set_auto_check(False))
+            toast.floor = self.toast_floor
             toast.pop()
         else:
             self.check_updates(manual=False)
@@ -1209,10 +1374,16 @@ class MainWindow(QMainWindow):
         if manual:
             self.open_updates()  # the result shows where the check was asked for
         elif newer and latest != self.settings.skipped_version:
-            Toast(self.centralWidget(), f"VelaTrace {latest} is available",
-                  f"You have {__version__}. Update installs it after you confirm; KiCad then needs a restart.",
-                  [("Update", self.start_update), ("Skip this version", self.skip_update)],
-                  duration=12000).pop()
+            toast = Toast(self.centralWidget(), f"VelaTrace {latest} is available",
+                          f"You have {__version__}. Update installs it after you confirm; KiCad then needs a restart.",
+                          [("Update", self.start_update), ("Skip this version", self.skip_update)], duration=12000)
+            toast.floor = self.toast_floor
+            toast.pop()
+
+    def toast_floor(self):
+        """Bottom edge of the findings list or the route drawing: a card never covers a button or the status."""
+        area = self.canvas if self.pages.currentIndex() else self.scroll
+        return area.mapTo(self.centralWidget(), area.rect().bottomLeft()).y() - 8
 
     def show_release_notes(self):
         info = self.update_info or {}
@@ -1357,12 +1528,15 @@ class MainWindow(QMainWindow):
             if self.router is not None:
                 self.router.close()
             self.settings, self.router, self.router_key, self.ready = settings, router, key, True
+            if not self.canvas.applied:
+                self.canvas.clear()
             self.routing, self.preview_shown = None, False  # The session holds the old router; its preview is cleared.
             self.reader = self.safety = self.validator = self.writer = None
             self.ticket = self.snapshot = None
             if after:
                 after()
             self.refresh_router_select(fallback)
+            self._confirmed = not fallback
             self.status.setText(f"{fallback}. Using {ROUTERS[key][0]}." if fallback else f"{ROUTERS[key][0]} ready.")
         self.ready = False
         self.run_work("Checking router", operation, success)
@@ -1429,8 +1603,33 @@ class MainWindow(QMainWindow):
         self.render_cards()
 
     def show_findings_summary(self):
-        self.totals.setText(summarize(self.findings + (self.heavy_findings or [])) if self.audit_snapshot else "")
+        self.totals.setText("" if self.audit_snapshot is None else "This check failed" if self._stale else
+                            summarize(self.findings + (self.heavy_findings or [])))
         self.totals.setVisible(self.audit_snapshot is not None)
+
+    def check_started(self):
+        self.empty.say("Checking…", "Reading the design and running the built-in checks on this computer.")
+
+    def check_failed(self, message):
+        """Say why where the results are, and mark results of an earlier check as old."""
+        if self.audit_snapshot is None:
+            self.empty.say("Could not check the design", message, "error")
+            return
+        self._stale = True
+        self.stale_note.setText(f"{message}\nThe results below are from an earlier check and may be out of date.")
+        self.stale_note.show()
+        self.show_findings_summary()
+
+    def heavy_failed(self, message):
+        """The light results still stand; only heavy results from an earlier run are old."""
+        if self.heavy_findings is not None:
+            self.stale_note.setText(f"{message}\nThe heavy results below are from an earlier run and may be out of date.")
+            self.stale_note.show()
+
+    def results_current(self):
+        self._stale = False
+        self.stale_note.hide()
+        self.empty.say()
 
     def load_design(self):
         """Read connectivity and run the local checks. No provider, key or consent."""
@@ -1471,8 +1670,15 @@ class MainWindow(QMainWindow):
             self.audit_step.setText(f"{count} parts checked" + (" · saved file" if choice else ""))
             self.audit_step.setToolTip("Checked on this computer; nothing was sent."
                                        + (" Unsaved edits are not included." if choice else ""))
+            self.results_current()
+            self.canvas.clear()
+            located = self.audit_snapshot if choice == 0 else None  # files carry no positions
+            self.draw_board(located)
+            self.board_map.set_board(located)
             self.reset_ai()
-        self.run_work("Checking design", operation, success)
+            self.status.setText("Check finished.")
+        self.check_started()
+        self.run_work("Checking design", operation, success, self.check_failed)
 
     @Slot(object)
     def run_on_ui(self, job):
@@ -1596,11 +1802,13 @@ class MainWindow(QMainWindow):
                              providers=providers)
         def success(value):
             self.heavy_findings = value
+            if not self._stale:
+                self.stale_note.hide()
             self.show_findings_summary()
             self.render_cards()
             if lookup is not None:
                 self.status.setText(lookup.summary)
-        self.run_work("Running heavy checks", operation, success)
+        self.run_work("Running heavy checks", operation, success, self.heavy_failed)
 
     def restart_audit(self):
         def operation(_):
@@ -1611,6 +1819,8 @@ class MainWindow(QMainWindow):
             self.hidden_experimental = 0
             self.audit_step.setText(READY_STEP)
             self.audit_step.setToolTip("")
+            self.results_current()
+            self.board_map.set_board(None)
             self.reset_ai()
         self.run_work("Resetting", operation, done)
 
@@ -1734,24 +1944,55 @@ class MainWindow(QMainWindow):
         for title, findings in (("Light checks", self.findings), ("Heavy checks", self.heavy_findings)):
             if findings is None:
                 continue
-            self.card_layout.addWidget(label(title, muted=True))
+            if self.heavy_findings is not None:   # one list needs no title of its own
+                self.card_layout.addWidget(label(title, muted=True))
             if title == "Light checks" and self.hidden_experimental:
                 self.card_layout.addWidget(label(experimental_note(self.hidden_experimental), muted=True))
             if title == "Heavy checks" and findings:
                 self.card_layout.addWidget(label(HEAVY_NOTE, muted=True))
             if not findings:
-                self.card_layout.addWidget(label("No issues found.", muted=True))
+                self.card_layout.addWidget(label("No issues found." if self.heavy_findings is not None else
+                    "The built-in checks found nothing to report. They do not replace KiCad's ERC and DRC or your own review.",
+                    muted=True))
             for severity, heading in SEVERITY_GROUPS:
                 rows = [item for item in findings if item.severity == severity]
                 if not rows:
                     continue
-                header = label(f"{heading} · {len(rows)}")
-                header.setStyleSheet(f"color:{SEVERITY_COLORS[severity]}; font-weight:600")
-                self.card_layout.addWidget(header)
+                group = FindingGroup(severity, f"{heading} · {len(rows)}")
                 for finding in rows:
                     card = FindingCard(finding, locate)
+                    card.pointed.connect(self.point_at)
                     self.finding_cards.append(card)
-                    self.card_layout.addWidget(card)
+                    group.rows.addWidget(card)
+                self.card_layout.addWidget(group)
+
+    def finding_marks(self):
+        """{reference: severity} for the map; the most serious finding of a part wins."""
+        order = [severity for severity, _ in SEVERITY_GROUPS]
+        found = [*self.findings, *(self.heavy_findings or [])] if self.audit_snapshot is not None else []
+        return {ref: finding.severity.value for finding in sorted(found, key=lambda f: -order.index(f.severity))
+                for ref in finding.refs}
+
+    def point_at(self, finding):
+        """The finding under the pointer, focused or open shows its parts and nets on the map."""
+        finding = finding or next((card.finding for card in self.finding_cards if card.open), None)
+        self.board_map.focus(*(finding.refs, finding.nets) if finding else ())
+
+    def open_finding_of(self, ref):
+        """A click on a marked part opens its most serious finding."""
+        card = next((card for card in self.finding_cards if ref in card.finding.refs), None)
+        if card is not None:
+            card.set_open(True)
+            self.scroll.ensureWidgetVisible(card)
+
+    def place_map(self):
+        """The map gives way to the list when the window is short."""
+        self.board_map.setVisible(self.audit_snapshot is not None and self.board_map.has_board and self.height() >= 700)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "board_map"):
+            self.place_map()
 
     def render_cards(self):
         classified = bool(self.audit and self.audit.stage == AuditStage.CLASSIFIED)
@@ -1775,13 +2016,10 @@ class MainWindow(QMainWindow):
                 self.card_layout.addWidget(card)
         self.card_layout.addStretch()
         self.empty.setVisible(self.audit_snapshot is None and not self.cards)
-        # Fade in only what is new since the last render, so the eye lands on new results.
-        stage = self.audit.stage if self.audit else None
-        keyed = [(card.finding.title, card) for card in self.finding_cards]
-        keyed += [((reference, stage), card) for reference, card in self.cards.items()]
-        shown = getattr(self, "_shown_cards", set())
-        reveal([card for key, card in keyed if key not in shown])
-        self._shown_cards = {key for key, _ in keyed}
+        self.board_map.focus()
+        self.place_map()
+        if self.finding_marks() != self.board_map.found:  # only a new result lands on the map
+            self.board_map.set_marks(self.finding_marks())
 
     def price_parts(self):
         try:
@@ -1826,8 +2064,7 @@ class MainWindow(QMainWindow):
 
     def invalidate_visible_preview(self):
         self.preview_shown = False
-        self.canvas.plan = None
-        self.canvas.update()
+        self.canvas.clear()
         self.note("Constraints changed; reroute.")
         self.refresh_badge()
         self.refresh_actions()
@@ -1841,6 +2078,8 @@ class MainWindow(QMainWindow):
             self.set_mode_buttons(target)
             self.pages.setCurrentIndex(1 if target == Mode.ROUTING else 0)
             self.preview_shown = False
+            if not self.canvas.applied:
+                self.canvas.clear()  # the preview goes with the mode; copper that was applied stays
             def operation(_):
                 if self.safety:
                     self.safety.clear_preview()
@@ -1914,6 +2153,7 @@ class MainWindow(QMainWindow):
         root = parse(text, kicad=True)
         project, _ = project_context(snapshot.path)
         problems, self._preflight_notes = preflight(root, snapshot, project)
+        self.board_outline = board_outline(root)
         if problems:
             raise ValidationError("\n".join(problems))
         if cancel.is_set():
@@ -1963,6 +2203,7 @@ class MainWindow(QMainWindow):
             fingerprint = self.constraints.fingerprint
             cancel = self._cancel = threading.Event()
             self.preview_shown = False
+            self.canvas.clear()
             def operation(_):
                 emit = self.executor.progress.emit
                 started = time.monotonic()
@@ -1993,7 +2234,6 @@ class MainWindow(QMainWindow):
                     f"{plan.trace_count} traces · {len(plan.vias)} vias · {', '.join(plan.layers_used)}. "
                     f"{self._route_timing}. Preview only ({self.safety.preview_layer_name}). Checking DRC…" + "".join(" " + note for note in notes))
                 self.canvas.plan = plan
-                self.canvas.update()
                 self.check_drc(self.routing, self.validator, plan, generation, snapshot)
                 if cancel.is_set():  # Clicked after the last in-worker check.
                     QTimer.singleShot(0, self.cancel_route)
@@ -2012,8 +2252,7 @@ class MainWindow(QMainWindow):
         elif self.routing is not None and self.routing.stage == RoutingStage.VALIDATING:
             self.routing.cancel()
             self.preview_shown = False
-            self.canvas.plan = None
-            self.canvas.update()
+            self.canvas.clear()
             self.run_work("Removing the cancelled preview", lambda _: self.safety.clear_preview(),
                           lambda _: self.note("Cancelled; the board is unchanged."))
         self.refresh_actions()
@@ -2031,6 +2270,7 @@ class MainWindow(QMainWindow):
         self._drc_pending += 1
         self.status.setStyleSheet("")
         self.status.setText("Checking DRC…")
+        self.canvas.set_state("Preview only. KiCad DRC is still checking it.", "wait")
         self.status.setToolTip("Approve unlocks when it finishes. Keep KiCad unchanged.")
         self.drc_executor.jobs.put(operation)
 
@@ -2040,12 +2280,14 @@ class MainWindow(QMainWindow):
         session, plan, generation, report, error = value
         # A reroute, rejection, mode or input change bumps the generation: discard.
         if session is not self.routing or not session.accept(plan, report, generation):
+            if self.worker is None and not self._drc_pending:
+                self.loader.finish(None)
             return
         if report is None:
             self.preview_shown = False
-            self.canvas.plan = None
-            self.canvas.update()
+            self.canvas.clear()
             message = "DRC could not validate this route: " + error
+            self.loader.finish(False)
             self.show_error(message)
             self.blocking(message, "This route cannot be approved. Generate a new routing preview.")
             self.run_work("Clearing preview", lambda _: self.safety.clear_preview(),
@@ -2059,8 +2301,11 @@ class MainWindow(QMainWindow):
                 self.blocking(session.summary + (" Reject and reroute, or Approve anyway."
                                                  if session.stage == RoutingStage.PREVIEW else " Reject and reroute."),
                               timing + f" Preview only: {self.safety.preview_layer_name} graphics do not change copper.")
+            good = session.stage == RoutingStage.PREVIEW and report.drc_violations == 0
+            self.loader.finish(good)
+            self.canvas.set_state(drc_verdict(session.stage, report), "good" if good else "bad")
             if self.worker is None:
-                self.status.setText("DRC finished.")
+                self.status.setText("Ready for your decision." if good else "Approval is blocked.")
                 self.status.setToolTip("")
         self.refresh_actions()
 
@@ -2069,8 +2314,7 @@ class MainWindow(QMainWindow):
             self.routing.reject(self.reason.text())
             self.preview_shown = False
             def done(_):
-                self.canvas.plan = None
-                self.canvas.update()
+                self.canvas.clear()
                 self.note("Rejected: " + self.routing.rejection_reason + ".")
             self.run_work("Clearing preview", lambda _: self.safety.clear_preview(), done)
         except Exception as exc:
@@ -2108,16 +2352,20 @@ class MainWindow(QMainWindow):
             return time.monotonic() - started
         def done(elapsed):
             self.preview_shown = False
-            self.canvas.plan = None
-            self.canvas.update()
+            self.canvas.clear()
             plan = self.routing.plan
+            self.canvas.show_applied(plan)
+            self.canvas.set_state("Applied to your board despite DRC errors. Fix them before manufacturing." if drc_override
+                                  else "Applied to your board. Save in KiCad to keep it.", "bad" if drc_override else "good")
             override = (f" Applied despite {self.routing.report.drc_violations} DRC issue(s); the override is "
                         "recorded in the backup journal." if drc_override else "")
             self.note(f"Applied {plan.trace_count} copper track segments and {len(plan.vias)} vias "
                 f"on {', '.join(plan.layers_used)} in {elapsed:.1f}s, as one KiCad commit.{override} "
                 "Refresh before further routing, including after Undo.")
+            self._confirmed = not drc_override
             self.status.setText("Copper applied. Press B to refill any copper pours, review, then save in KiCad (Undo reverts it).")
         def failed(message):
+            self.canvas.set_state("Not confirmed. Check KiCad before you try again.", "bad")
             self.blocking("Copper application was not confirmed; check KiCad before retrying. " + message,
                           "The panel keeps the previous preview; the live outcome may be uncertain.")
         self.run_work("Applying copper", operation, done, failed)

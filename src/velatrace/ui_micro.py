@@ -2,14 +2,15 @@
 from it. Motion goes through ui_effects, so set_motion(False) snaps both."""
 from __future__ import annotations
 
+import math
 import time
 
 from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation
-from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QComboBox, QLabel, QWidget
+from PySide6.QtGui import QColor, QGuiApplication, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QWidget
 
 from .ui_effects import motion_enabled
-from .ui_style import DANGER, _fade, colors
+from .ui_style import DANGER, _fade, colors, ink
 
 TAG = Qt.ItemDataRole.UserRole + 7
 ROW, PAD, SHADOW, RADIUS = 32, 4, 10, 10
@@ -269,8 +270,13 @@ class LatticeLoader(QWidget):
         self._run()
 
     def finish(self, ok=True):
+        """ok: True ends in a check, False in a cross, None just stops (done, but nothing to call good)."""
         if self.state != "working":
             return
+        if ok is None:
+            self.state = "idle"
+            self.tick.stop()
+            return self.hide()
         self.state = "done" if ok else "error"
         self.tick.stop()
         self.update()
@@ -316,9 +322,30 @@ class LatticeLoader(QWidget):
             painter.drawEllipse(QRectF(x, y, size, size))
 
 
+class StarButton(QPushButton):
+    """Icon button with an outline star, sized and inked like the updates bell beside it."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(34, 32)
+        self.setAccessibleName("Star VelaTrace on GitHub (opens your browser)")
+
+    def paintEvent(self, event):
+        super().paintEvent(event)  # VelaStyle draws the glass button
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(colors()["fg"], 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.RoundJoin))
+        cx, cy = self.width() / 2, self.height() / 2 + .8  # a star's middle sits above its centre point
+        painter.drawPolygon(QPolygonF([
+            QPointF(cx + radius * math.sin(math.pi * i / 5), cy - radius * math.cos(math.pi * i / 5))
+            for i, radius in enumerate((8, 3.7) * 5)]))
+
+
 class InlineHint(QLabel):
     """Gentle inline note: a softly tinted rounded panel with a small "i" mark; plain QLabel API
     (setText, setVisible), word-wrapped, muted ink."""
+    tone = ""  # a severity name turns the panel into a warning in that colour
+
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self.setObjectName("muted")
@@ -331,16 +358,17 @@ class InlineHint(QLabel):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         panel = QPainterPath()
         panel.addRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 9, 9)
-        painter.fillPath(panel, _fade(c["focus"], .08))
-        painter.setPen(QPen(_fade(c["focus"], .3), 1))
+        colour = ink(self.tone) if self.tone else c["focus"]
+        painter.fillPath(panel, _fade(colour, .1 if self.tone else .08))
+        painter.setPen(QPen(_fade(colour, .6 if self.tone else .3), 1))
         painter.drawPath(panel)
         mark = QRectF(10, 9, 13, 13)
-        painter.setPen(QPen(c["focus"], 1.2))
+        painter.setPen(QPen(colour, 1.2))
         painter.drawEllipse(mark)
         font = painter.font()
         font.setPixelSize(9)
         font.setBold(True)
         painter.setFont(font)
-        painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "i")
+        painter.drawText(mark, Qt.AlignmentFlag.AlignCenter, "!" if self.tone else "i")
         painter.end()
         super().paintEvent(event)

@@ -1,14 +1,15 @@
 """Small, self-written motion polish for the VelaTrace window.
 
-One switch (set_motion) turns every animation off. Static decorations stay.
+One switch (set_motion) turns every animation off, and so does the operating system's. Static decorations stay.
 No effect runs a timer while its widget is hidden or idle."""
 from __future__ import annotations
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QPointF, QPropertyAnimation, QRectF, Qt, QTimer,
-                            QVariantAnimation, QPauseAnimation, QSequentialAnimationGroup)
+import sys
+
+from PySide6.QtCore import (QEvent, QObject, QPointF, QRectF, Qt, QVariantAnimation)
 from PySide6.QtGui import (QColor, QImage, QLinearGradient, QPainter, QPen, QPixmap, QPolygonF, QBrush,
                            QRadialGradient)
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QLabel, QWidget
+from PySide6.QtWidgets import QWidget
 
 ACCENT = "#0F766E"  # deep teal fills: white text on it stays >= 4.5:1; ui.py imports it from here
 _motion = True
@@ -19,9 +20,20 @@ def motion_enabled():
     return _motion
 
 
+def system_motion():
+    """Windows' own "Animation effects" switch (Settings > Accessibility > Visual effects); True elsewhere."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    on = ctypes.c_int(1)
+    ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)  # SPI_GETCLIENTAREAANIMATION
+    return bool(on.value)
+
+
 def set_motion(on):
+    """Animations run only when VelaTrace's setting and the operating system both allow them."""
     global _motion
-    _motion = bool(on)
+    _motion = bool(on) and system_motion()
 
 
 def _mix(a, b, t):
@@ -29,20 +41,9 @@ def _mix(a, b, t):
     return QColor.fromRgbF(*(x + (y - x) * t for x, y in zip(a.getRgbF(), b.getRgbF())))
 
 
-def paint_dot_grid(painter, rect, color, pitch=12):
-    """Faint static dots, 1.2 px, one per `pitch` pixels."""
-    painter.save()
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor(color), 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    painter.drawPoints(QPolygonF([QPointF(x, y)
-                                  for x in range(rect.left() + pitch // 2, rect.right(), pitch)
-                                  for y in range(rect.top() + pitch // 2, rect.bottom(), pitch)]))
-    painter.restore()
-
-
 class StepStrip(QWidget):
     """Route · Preview · KiCad DRC · Approve. set_step(n): n is the current step (1-4);
-    earlier steps show a tick, later ones are muted outlines; 0 means nothing started."""
+    earlier steps show a tick, later ones are muted outlines; 0 means nothing started, 5 all done."""
     NAMES = ("Route", "Preview", "KiCad DRC", "Approve")
 
     def __init__(self, parent=None):
@@ -61,11 +62,11 @@ class StepStrip(QWidget):
         self.update()
 
     def set_step(self, n):
-        n = max(0, min(4, n))
+        n = max(0, min(5, n))
         if n == self.step:
             return
         self.step = n
-        self.setAccessibleDescription(f"Step {n}: {self.NAMES[n - 1]}" if n else "Not started")
+        self.setAccessibleDescription("All steps done" if n == 5 else f"Step {n}: {self.NAMES[n - 1]}" if n else "Not started")
         self._fade.stop()
         if motion_enabled() and self.isVisible():
             self._fade.setStartValue(self._pos)
@@ -116,27 +117,6 @@ class StepStrip(QWidget):
             if i < 3 and end - start > 6:
                 painter.setPen(QPen(_mix(faint, accent, done), 1.5))
                 painter.drawLine(QPointF(start, cy), QPointF(end, cy))
-
-
-def reveal(widgets):
-    """Cards fade from 0.4 to 1.0 in 160 ms, 20 ms apart (max 120). Opacity only: a y-offset
-    would fight the layout. Each animation is a child of its card, so clearing the card ends it."""
-    if not _motion:
-        return
-    for i, widget in enumerate(widgets[:24]):  # cards further down are off screen
-        effect = QGraphicsOpacityEffect(widget)
-        effect.setOpacity(.4)
-        widget.setGraphicsEffect(effect)
-        fade = QPropertyAnimation(effect, b"opacity", widget)
-        fade.setDuration(160)
-        fade.setStartValue(.4)
-        fade.setEndValue(1.0)
-        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        run = QSequentialAnimationGroup(widget)
-        run.addAnimation(QPauseAnimation(min(20 * i, 120)))
-        run.addAnimation(fade)
-        run.finished.connect(lambda w=widget: w.setGraphicsEffect(None))
-        run.start(QSequentialAnimationGroup.DeletionPolicy.DeleteWhenStopped)
 
 
 class _Overlay(QWidget):
@@ -191,89 +171,30 @@ class EdgeFade(_Overlay):
 
 
 class EmptyState(_Overlay):
-    """Dot grid fading out toward the edges, with one muted line in the middle."""
-    def paintEvent(self, event):
-        ratio = self.devicePixelRatioF()
-        image = QImage(self.size() * ratio, QImage.Format.Format_ARGB32_Premultiplied)
-        image.setDevicePixelRatio(ratio)
-        image.fill(Qt.GlobalColor.transparent)
-        dots = QPainter(image)
-        dot = QColor(self.tokens.get("fg", "#EEF4FA"))
-        dot.setAlpha(90)
-        paint_dot_grid(dots, self.rect(), dot)
-        mask = QRadialGradient(QPointF(self.rect().center()), max(self.width(), self.height()) / 2)
-        mask.setColorAt(0, QColor(0, 0, 0, 255))
-        mask.setColorAt(1, QColor(0, 0, 0, 0))
-        dots.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        dots.fillRect(self.rect(), QBrush(mask))
-        dots.end()
-        painter = QPainter(self)
-        painter.drawImage(0, 0, image)
-        painter.setPen(QColor(self.tokens.get("muted", "#9DB7CC")))
-        painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Findings will appear here after Check design.")
+    """What to do next, or why there is nothing to show: a title and a few lines."""
+    READY = ("Check a design", "Pick a source above. For an open board, a map marks the parts with findings.")
+    title, text, tone = *READY, ""
 
-
-class ShimmerLabel(QLabel):
-    """Status text with a soft highlight sweeping across it while start()ed. The timer runs
-    only while started, visible and motion is on; a stylesheet colour (errors) or a stopped
-    label paints as a plain QLabel."""
-    def __init__(self, text=""):
-        super().__init__(text)
-        self.setTextFormat(Qt.TextFormat.PlainText)
-        self.setWordWrap(True)
-        self._started = False
-        self._phase = 0.0
-        self._timer = QTimer(self)
-        self._timer.setInterval(33)
-        self._timer.timeout.connect(self._tick)
-
-    def start(self):
-        self._started = True
-        self._sync()
-
-    def stop(self):
-        self._started = False
-        self._sync()
+    def say(self, title=READY[0], text=READY[1], tone=""):
+        self.title, self.text, self.tone = title, text, tone
+        self.setAccessibleName(title)
+        self.setAccessibleDescription(text)
         self.update()
 
-    def _sync(self):
-        run = self._started and self.isVisible() and _motion
-        if run and not self._timer.isActive():
-            self._timer.start()
-        elif not run:
-            self._timer.stop()
-
-    def _tick(self):
-        if not _motion:
-            return self._sync()
-        self._phase = (self._phase + 33 / 2400) % 1.0
-        self.update()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._sync()
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        self._timer.stop()
-
     def paintEvent(self, event):
-        if not self._timer.isActive() or self.styleSheet():
-            return super().paintEvent(event)
-        base = self.palette().windowText().color()
-        # A same-hue lighten/darken is invisible on near-white / near-black text, so the band leans accent.
-        band = _mix(base, QColor(ACCENT), .5)
-        area = self.contentsRect()
-        width = max(60.0, area.width() * .3)
-        left = area.left() - width + self._phase * (area.width() + width)
-        gradient = QLinearGradient(left, 0, left + width, 0)
-        gradient.setColorAt(0, base)
-        gradient.setColorAt(.5, band)
-        gradient.setColorAt(1, base)
+        from .ui_style import colors, ink  # ui_style builds on this module
         painter = QPainter(self)
-        painter.setPen(QPen(QBrush(gradient), 1))
-        painter.setFont(self.font())
-        painter.drawText(area, int(self.alignment()) | Qt.TextFlag.TextWordWrap, self.text())
+        area = QRectF(self.rect()).adjusted(40, 0, -40, 0)
+        top, flags = area.center().y() - 20, int(Qt.AlignmentFlag.AlignHCenter) | int(Qt.TextFlag.TextWordWrap)
+        plain, bold = painter.font(), painter.font()
+        bold.setPixelSize(16)
+        bold.setBold(True)
+        painter.setFont(bold)
+        painter.setPen(ink(self.tone))
+        painter.drawText(QRectF(area.left(), top - 24, area.width(), 24), flags, self.title)
+        painter.setFont(plain)
+        painter.setPen(colors()["muted"])
+        painter.drawText(QRectF(area.left(), top + 6, area.width(), area.bottom() - top - 6), flags, self.text)
 
 
 class Ease(QObject):

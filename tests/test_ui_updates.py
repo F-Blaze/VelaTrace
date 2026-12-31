@@ -82,6 +82,18 @@ class UpdatesUiTests(unittest.TestCase):
         self.assertTrue(window.bell.badge)
         self.assertEqual([t.accessibleName() for t in self.toasts()], ["VelaTrace 0.1.0 is available"])
 
+    def test_a_notification_never_covers_the_buttons_or_the_status(self):
+        set_motion(False)
+        with patch.object(updates, "auto_check_setting", return_value=None):
+            self.window.offer_update_checks()
+        self.app.processEvents()
+        toast, host = self.toasts()[0], self.window.centralWidget()
+        for widget in (self.window.price_button, self.window.report_button, self.window.status):
+            self.assertLess(toast.geometry().bottom(), widget.mapTo(host, widget.rect().topLeft()).y())
+        self.window.resize(self.window.width(), 560)
+        self.app.processEvents()
+        self.assertGreaterEqual(toast.y(), 0)
+
     def test_skip_clears_the_badge_and_stays_quiet_for_that_version(self):
         window = self.window
         window.update_checked(NEWER, False)

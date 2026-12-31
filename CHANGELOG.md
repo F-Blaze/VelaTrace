@@ -6,8 +6,33 @@
 - `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
   80% bar. Its findings still show as Info notes, now tagged "beta", and **Setup → Hide beta checks**
   hides them. What the check reports has not changed.
+- The findings list starts with the result, groups findings in one panel per severity, and sets the fix
+  apart from the evidence. Severity headings are readable in the light theme. Findings can be reached with
+  Tab, opened with Enter or Space, and have names for screen readers.
+- Less motion: the light that followed the pointer over cards, the staggered card fade and the shimmer on
+  the status line are gone, and Ctrl+1 / Ctrl+2 switch pages at once. Animations are also off when Windows'
+  "Animation effects" are off.
+- The Route page starts with the router and **Route board** in one row, like the Audit page. The approve
+  and reject row appears only when there is a preview, and **Approve anyway…** only when DRC errors block
+  a complete route.
+- After **Check design** on an open board, a map of the board marks the parts with findings. Point at or
+  open a finding to see its parts named; click a marked part to open its finding.
+- The route preview shows your board: pads, board edge, unrouted connections, vias, and copper in the
+  layer colours of KiCad's default theme, all at one scale. A line under it always says whether the copper
+  is a preview, blocked, or applied. Applied copper stays in view.
+- While Vela-routing works, one bar per round shows how many nets are still in conflict.
+- A small star button at the top of the window opens VelaTrace's GitHub page in your browser.
 
 ### Fixed
+- The window no longer shows a green check while KiCad DRC is still running, or beside a route that DRC
+  blocked. It keeps working until DRC answers, then says "KiCad DRC passed", "Blocked: 3 DRC errors" or
+  "Incomplete: 5 connections missing". A finished design check shows no check mark at all.
+- Notifications no longer cover the buttons and the status line below the findings.
+- JLCPCB table: the dashes for missing values were black on a dark background. Setup: section titles line
+  up, text no longer touches the edge of its field, and Save is highlighted. "Approve anyway…" is easier
+  to read.
+- When **Check design** fails, results of an earlier check are now marked as old and the reason is shown
+  next to them. Before, an old "No issues found" stayed on screen as if it were current.
 - One Undo after **Approve and apply copper** now returns the board to how it was before **Route
   board**. Before, it removed the copper but drew the dashed preview lines again, and saving kept
   them in the board file.
@@ -20,6 +45,9 @@
 - A schematic or netlist where several parts use the same reference is still refused, but the message
   now names those references and says what to do. Before, it said "Netlist contains duplicate or
   conflicting pin membership."
+- **Check design** on an open board now says why it stops instead of "Design needs uniquely referenced
+  components.": it names references used by several parts and says what to do on a panel, counts parts
+  without a reference, or says that no part is connected to a net.
 - Findings no longer show an empty pin number for an unnumbered pad or pin.
 
 ## 0.2.0 (unreleased, draft)

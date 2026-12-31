@@ -83,6 +83,19 @@ class UiStyleTests(unittest.TestCase):
         self.assertEqual(switch.accessibleName(), "Mode")
         self.assertIn("Ctrl+2", route.toolTip())
 
+    def test_the_keyboard_switches_modes_without_a_slide(self):
+        switch = SegmentedSwitch()
+        first, second = switch.add("One"), switch.add("Two")
+        for button in (first, second):
+            button.clicked.connect(lambda _=False, chosen=button: [b.setChecked(b is chosen) for b in (first, second)])
+        first.setChecked(True)
+        switch.show()
+        self.app.processEvents()
+        switch.press(second)
+        self.assertEqual(switch.pill, QRectF(second.geometry()))
+        first.click()
+        self.assertNotEqual(switch.pill, QRectF(first.geometry()))  # the mouse still slides it
+
     def test_motion_off_pill_and_hover_snap(self):
         set_motion(False)
         switch = self.window.mode_switch

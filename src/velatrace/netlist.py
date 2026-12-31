@@ -13,13 +13,18 @@ class _NoDeclarations(ET.TreeBuilder):
         raise ValidationError("Netlist includes unsupported XML declarations.")
 
 
-def _shared_references(shared: dict[str, None], listed_once: bool) -> ValidationError:
+def reference_list(refs) -> str:
+    """"C2, C10, R3, …": at most six references, in reading order, for a message."""
+    refs = [ref[:40] for ref in sorted(refs, key=lambda ref: (ref.rstrip("0123456789"), len(ref), ref))]
+    return ", ".join(refs[:6]) + (", …" if len(refs) > 6 else "")
+
+
+def shared_references(shared: dict[str, None], listed_once: bool = False) -> ValidationError:
     if all(ref.endswith("?") for ref in shared):
         return ValidationError(
             f"Schematic has unannotated parts ({next(iter(shared))}); annotate it and export the netlist again.")
-    refs = [ref[:40] for ref in sorted(shared, key=lambda ref: (ref.rstrip("0123456789"), len(ref), ref))]
     return ValidationError(
-        f"Several parts use the same reference ({', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}). "
+        f"Several parts use the same reference ({reference_list(shared)}). "
         "Give each part its own reference in the schematic, then try again."
         + (" If a reference is used only once, its symbol repeats a pin number." if listed_once else ""))
 
@@ -91,7 +96,7 @@ def read_xml_netlist(path: Path) -> DesignSnapshot:
                                     tuple(by_ref.get(ref, ())), fields,
                                     dnp=comp.find("./property[@name='dnp']") is not None))
     if shared or twice:
-        raise _shared_references(shared | dict.fromkeys(sorted(twice)), listed_once=bool(shared.keys() - twice))
+        raise shared_references(shared | dict.fromkeys(sorted(twice)), listed_once=bool(shared.keys() - twice))
     if set(by_ref) - references:
         raise ValidationError("Netlist connectivity refers to unknown components.")
     return DesignSnapshot(tuple(components), "kicad-xml-netlist", path)

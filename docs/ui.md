@@ -23,7 +23,8 @@ discarded (the routing session's generation counter). If DRC fails, or the board
 changed between drawing the preview and validating it, the preview is removed and
 the route cannot be approved. Closing waits for a running DRC check.
 
-**Approve anyway…** is a separate, red, non-default button, enabled
+The approve and reject controls are shown only while there is a preview to decide on.
+**Approve anyway…** is a separate, red, non-default button, shown and enabled
 only when a complete preview (zero unconnected items) is blocked by known DRC
 findings. Its confirmation lists the blocking count and the first five DRC issue
 types, states that copper will be written despite them, and defaults to Cancel.
@@ -32,6 +33,11 @@ stale-preview and preview-collision checks all still
 apply, and incomplete routes or unknown DRC still refuse. The override and the
 blocking issues are written to that commit's `intent.json` and `completion.json`,
 and the result line says the route was applied despite DRC errors.
+
+The mark beside the status line turns into a green check only when something was confirmed: the router
+works, DRC passed, copper was applied without an override. It keeps working while DRC runs, ends in a
+red cross on an error or a blocked route, and just disappears after a design check. After a failed
+check, older results stay visible under a note that says why the check failed and that they are old.
 
 The status shows the current stage and its elapsed seconds: **Exporting the board
 to DSN** → **Routing · round N: K nets in conflict** (Vela-routing's progress lines;
@@ -105,10 +111,15 @@ through `kicad-cli`, or a previously exported KiCad XML netlist, then click
 **Check design**. The built-in checks run locally with no key and no dialog
 (picking a saved file is the confirmation that it is saved; the step line notes
 that unsaved edits are not included). Findings are grouped under Errors,
-Warnings, Savings and Info with a colored bar and a one-line title; clicking a
-card expands its evidence, fix and illustrative cost. The summary line reads like
+Warnings, Savings and Info, one panel each with a colored spine and one row per
+finding; clicking a row, or Tab and then Enter or Space, opens its evidence, fix
+and illustrative cost. The headline above the list reads like
 `3 errors · 2 warnings · est. $0.42/board saving`. A reserved hook
 (`MainWindow.zoom_to_part`) will add a **Show in KiCad** link per finding.
+
+For an open board, a map above the list marks the parts with findings; the row under the pointer, focused
+or open names its parts and lights nets of up to 12 pads. Clicking a marked part opens its most serious
+finding. Saved files have no positions, so they have no map; it also hides below 700 px window height.
 
 **Explain with AI (optional)** starts the provider flow below, with the findings as
 context. The small description box is optional and locked once AI starts;
@@ -148,8 +159,10 @@ private copy of the live board text and saved project, with a private
 `KICAD_CONFIG_HOME`. The complete numeric constraint list is shown beside
 **Route board**; each click confirms it (Ctrl+Enter also works). Vela-routing and the preview run on the service worker; candidate CLI
 DRC follows on its own background worker.
-The panel draws a separate dashed-violet preview for each used copper layer;
-board graphics are dashed on `User.9`, whose color remains under KiCad's control.
+The panel draws the board as KiCad sent it (pads, Edge.Cuts, unrouted connections) with the route in the
+layer colours of KiCad's default theme: see-through while it is a preview, solid once applied. Vela-routing
+reports its nets in conflict after each round; the panel shows one bar per round. Edges drawn inside a
+footprint are not shown. In KiCad, board graphics are dashed on `User.9`, whose color remains under KiCad's control.
 Set that user layer to violet manually if desired. Preview failure disables
 approval. Verified counts and completion are shown without inventing percentages.
 Reject requires a reason; manually adjust numeric constraints before retrying.
@@ -163,12 +176,18 @@ keeps the window open and displays the error. The application never silently
 discards an uncertain board-write outcome. See [write safety](write-safety.md) for
 backup, undo and live KiCad acceptance requirements.
 
-The look is frosted glass: translucent cards with a light rim over a violet-indigo
-(dark) or lilac (light) gradient, glossy violet primary buttons, and a pill mode
-badge. Popups, tooltips and dialogs stay solid for legibility, and disabled controls
-are visibly greyed. Real Windows 11 Acrylic is not used: Windows removes it from
-stay-on-top windows, and dark Acrylic renders as near-opaque grey. Light and dark
-palettes share violet `#8B5CF6`. KiCad's IPC has no live theme
+The look is frosted glass: translucent panels with a light rim over a still teal and blue backdrop, deep
+teal primary buttons and a blue mode switch. Popups, tooltips and dialogs stay solid for legibility, and
+disabled controls are visibly dimmed. Real Windows 11 Acrylic is not used: Windows removes it from
+stay-on-top windows, and dark Acrylic renders as near-opaque grey. Severity text is at least 4.5:1 on
+every part of the backdrop in both themes.
+
+Motion answers an action or shows a change of state: findings land on the map once, a row unfolds in
+0.16 s, preview copper grows once in 0.65 s and a DRC verdict ends it. Keyboard commands do not animate
+and nothing repaints while idle. **Setup → Advanced → Animations** turns all of it off; so does Windows'
+own "Animation effects" switch, which is read at start and when the window is activated.
+
+KiCad's IPC has no live theme
 notification. The default **KiCad** menu choice reads the connected version's
 saved Windows `appearance.app_theme` setting when available, then falls back to
 the OS palette. The menu also provides a manual override; custom KiCad palettes
