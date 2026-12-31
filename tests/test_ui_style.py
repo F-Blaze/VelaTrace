@@ -2,6 +2,7 @@
 import gc
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,7 +82,7 @@ class UiStyleTests(unittest.TestCase):
         switch.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
         window.run_command.assert_called_with("/autoroute")
         self.assertEqual(switch.accessibleName(), "Mode")
-        self.assertIn("Ctrl+2", route.toolTip())
+        self.assertIn("Cmd+2" if sys.platform == "darwin" else "Ctrl+2", route.toolTip())
 
     def test_the_keyboard_switches_modes_without_a_slide(self):
         switch = SegmentedSwitch()

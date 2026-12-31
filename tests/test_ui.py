@@ -3,6 +3,7 @@ import gc
 import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sys
 import tempfile
 import threading
 import time
@@ -1401,7 +1402,7 @@ class SetupUsabilityTests(unittest.TestCase):
         if window.frameGeometry().width() <= screen.width():
             self.assertLessEqual(window.frameGeometry().right(), screen.right())
         self.assertGreaterEqual(window.frameGeometry().left(), screen.left())
-        self.assertIn("Ctrl+Enter", window.load_button.toolTip())
+        self.assertIn("Cmd+Enter" if sys.platform == "darwin" else "Ctrl+Enter", window.load_button.toolTip())
 
 
 if __name__ == "__main__":

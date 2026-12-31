@@ -42,6 +42,7 @@ untested. No accuracy figures are published for this version.
 - macOS: VelaTrace runs on KiCad's own Python 3.9. Before, the button never appeared. Python 3.11 and
   newer, as in KiCad for Windows, keep the same `numpy` and `PySide6`.
 - macOS: **Route board** finds `kicad-cli` inside `KiCad.app` when KiCad was started from the Dock.
+  Tooltips name the Cmd key.
 - The window no longer shows a green check while KiCad DRC is still running, or beside a route that DRC
   blocked. It keeps working until DRC answers, then says "KiCad DRC passed", "Blocked: 3 DRC errors" or
   "Incomplete: 5 connections missing". A finished design check shows no check mark at all. The status

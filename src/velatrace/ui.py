@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -716,6 +717,7 @@ def drc_verdict(stage, report):
 
 READY_STEP = "Pick a source, then Check design."
 EXPLAIN = "Explain with AI"
+CTRL = "Cmd" if sys.platform == "darwin" else "Ctrl"   # Qt itself maps "Ctrl" in a shortcut to Cmd
 OLD_CHECK = "The results below are from an earlier check and may be out of date."
 OLD_HEAVY = "The heavy results below are from an earlier run and may be out of date."
 
@@ -816,7 +818,7 @@ class MainWindow(QMainWindow):
         self.mode_buttons = {}
         self.mode_switch = SegmentedSwitch()
         for mode, text, keys in ((Mode.AUDIT, "Audit", "Ctrl+1"), (Mode.ROUTING, "Route", "Ctrl+2")):
-            button = tip(self.mode_switch.add(text), f"{text} mode ({keys})")
+            button = tip(self.mode_switch.add(text), f"{text} mode ({keys.replace('Ctrl', CTRL)})")
             button.clicked.connect(lambda _=False, target=mode: self.switch_mode(target))
             QShortcut(QKeySequence(keys), self, activated=lambda target=button: self.mode_switch.press(target))
             self.mode_buttons[mode] = button
@@ -852,7 +854,7 @@ class MainWindow(QMainWindow):
         self.source = GlideSelect([("Open PCB", "live"), ("Schematic file…", ".kicad_sch"), ("Netlist file…", ".net")])
         self.source.setToolTip("Open PCB reads KiCad live. Files are read as saved; unsaved edits are not included.")
         source.addWidget(self.source, 1)
-        self.load_button = tip(QPushButton("Check design"), "Run the built-in checks on this computer (Ctrl+Enter)")
+        self.load_button = tip(QPushButton("Check design"), f"Run the built-in checks on this computer ({CTRL}+Enter)")
         self.load_button.setObjectName("primary")
         self.load_button.clicked.connect(self.load_design)
         source.addWidget(self.load_button)
@@ -1562,7 +1564,7 @@ class MainWindow(QMainWindow):
         self.router_note.setText(note + (f" Using {in_use}." if note else ""))
         self.router_note.setVisible(bool(note))
         self.route_button.setProperty("tip", f"Reads the open board, checks it, exports the DSN and routes it with "
-                                      f"{in_use} (Ctrl+Enter). The preview is dashed on User.9; KiCad DRC follows; "
+                                      f"{in_use} ({CTRL}+Enter). The preview is dashed on User.9; KiCad DRC follows; "
                                       "copper is written only when you click Approve.")
         self.route_button.setToolTip(self.route_button.property("tip"))
 
