@@ -716,6 +716,8 @@ def drc_verdict(stage, report):
 
 READY_STEP = "Pick a source, then Check design."
 EXPLAIN = "Explain with AI"
+OLD_CHECK = "The results below are from an earlier check and may be out of date."
+OLD_HEAVY = "The heavy results below are from an earlier run and may be out of date."
 
 
 class MainWindow(QMainWindow):
@@ -752,7 +754,7 @@ class MainWindow(QMainWindow):
         # The audit's own design read; self.snapshot belongs to routing.
         self.audit_snapshot: DesignSnapshot | None = None
         self.findings: list[Finding] = []
-        self._stale = False  # the newest check failed: the results on screen are an earlier one's
+        self._stale = ""  # why the newest check failed: the results on screen are an earlier one's
         self.heavy_findings: list[Finding] | None = None  # None until "Run heavy checks" has run
         self.worker = None
         self.executor = Worker(self)
@@ -1615,19 +1617,19 @@ class MainWindow(QMainWindow):
         if self.audit_snapshot is None:
             self.empty.say("Could not check the design", message, "error")
             return
-        self._stale = True
-        self.stale_note.setText(f"{message}\nThe results below are from an earlier check and may be out of date.")
+        self._stale = f"{message}\n{OLD_CHECK}"
+        self.stale_note.setText(self._stale)
         self.stale_note.show()
         self.show_findings_summary()
 
     def heavy_failed(self, message):
         """The light results still stand; only heavy results from an earlier run are old."""
         if self.heavy_findings is not None:
-            self.stale_note.setText(f"{message}\nThe heavy results below are from an earlier run and may be out of date.")
+            self.stale_note.setText("\n".join(filter(None, (self._stale, message, OLD_HEAVY))))
             self.stale_note.show()
 
     def results_current(self):
-        self._stale = False
+        self._stale = ""
         self.stale_note.hide()
         self.empty.say()
 
@@ -1802,8 +1804,8 @@ class MainWindow(QMainWindow):
                              providers=providers)
         def success(value):
             self.heavy_findings = value
-            if not self._stale:
-                self.stale_note.hide()
+            self.stale_note.setText(self._stale)
+            self.stale_note.setVisible(bool(self._stale))
             self.show_findings_summary()
             self.render_cards()
             if lookup is not None:

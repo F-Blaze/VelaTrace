@@ -1055,6 +1055,24 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertTrue(window.stale_note.isHidden())
         self.assertEqual(window.totals.text(), summary)
 
+    def fail_check_then_heavy(self, window):
+        from velatrace import ui
+        self.open_board_audit(window)
+        window.heavy_findings = []
+        for action, reason in ((window.load_design, "KiCad is closed"), (window.run_heavy_checks, "Copper unread")):
+            with patch.object(ui.KiCadReader, "connect", side_effect=ui.ValidationError(reason)):
+                action()
+                self.settle(window)
+
+    def test_a_failed_heavy_check_keeps_the_note_of_a_failed_check(self):
+        window = self.launch()
+        self.fail_check_then_heavy(window)
+        for part in ("KiCad is closed", "earlier check", "Copper unread", "earlier run"):
+            self.assertIn(part, window.stale_note.text())
+        window.heavy_failed("Again")
+        self.assertNotIn("Copper unread", window.stale_note.text())
+        self.assertIn("KiCad is closed", window.stale_note.text())
+
     def test_the_map_marks_findings_of_an_open_board_and_opens_them(self):
         from velatrace import ui
         from velatrace.findings import Finding, Severity
