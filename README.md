@@ -4,7 +4,7 @@
 
 [![License: MIT](https://img.shields.io/github/license/F-Blaze/VelaTrace)](LICENSE)
 [![CI](https://img.shields.io/github/actions/workflow/status/F-Blaze/VelaTrace/ci.yml?branch=main&label=CI)](https://github.com/F-Blaze/VelaTrace/actions/workflows/ci.yml)
-[![KiCad 10](https://img.shields.io/badge/KiCad-10%20(Windows%20only%20tested)-314cb0)](https://www.kicad.org/)
+[![KiCad 10](https://img.shields.io/badge/KiCad-10%20(Windows%2C%20macOS)-314cb0)](https://www.kicad.org/)
 [![Release](https://img.shields.io/github/v/release/F-Blaze/VelaTrace)](https://github.com/F-Blaze/VelaTrace/releases/latest)
 
 <p align="center">
@@ -43,7 +43,7 @@ Full list: [docs/behavior-and-limits.md](docs/behavior-and-limits.md#built-in-au
 
 ## Install in 3 steps
 
-You need KiCad 10 (tested on Windows only).
+You need KiCad 10 on Windows or macOS (tested on one Apple silicon Mac). On a Mac keep KiCad's own Python: [why](docs/install.md#troubleshooting).
 
 1. In KiCad open the **Plugin and Content Manager**, search for **VelaTrace**, click **Install**, then **Apply Pending Changes**. Without the Plugin Manager (offline, or an older KiCad index), download the file ending in `-pcm.zip` from the [latest release](https://github.com/F-Blaze/VelaTrace/releases/latest) and use **Install from File...**. (If you installed earlier with `git clone`, delete that `plugins/VelaTrace` folder first.)
 2. When KiCad asks to enable the KiCad API, click **Yes**. (Missed it? **Preferences > Plugins**, tick **Enable KiCad API**.)
@@ -66,7 +66,7 @@ Before routing, see [Details](#details) for the few settings it needs. Try it on
 ## Honest limits
 
 - Some checks are marked **beta** (shown as Info notes, Setup can hide them) and the opt-in heavy checks are **experimental**: they are wrong more often than the rest.
-- **KiCad 10 only**, and **tested on Windows only**. On the one Mac we tried, VelaTrace did not start.
+- **KiCad 10 only**, tested on Windows and on **one** Apple silicon Mac. Intel Macs and Linux are untested.
 - It is a first pass, not a design review. It won't catch every problem a reviewer would, and some findings will be wrong. Treat every result as a hint.
 - No accuracy figures are published for this version.
 - I built it with AI help. That is exactly why I measure it on boards it has never seen.
@@ -109,4 +109,4 @@ The optional JLCPCB data files carry no licence statement, and the live lookup u
 
 **JLCPCB parts list.** Opt-in download of about 181 MB (800 MB on disk), from the public data of the kicad-jlcpcb-tools project. It gives an offline table with tier, stock and price, flags mismatched LCSC numbers, writes the LCSC field to the board in one undoable step, and exports JLCPCB BOM, placement and Gerber files. It cannot edit the schematic (a KiCad 10 limit).
 
-**Tested on** KiCad 10.0.4 and 10.0.6 on Windows. On the one Mac we tried (KiCad 10.0.9), VelaTrace did not start, neither with KiCad's own Python nor with Python 3.11 selected. Linux is untested. To run the UI on fake data: `pip install -e '.[dev]'` then `python -m velatrace --demo`. Tests: `python -m pytest` (no key or KiCad needed).
+**Tested on** KiCad 10.0.4 and 10.0.6 on Windows, and on KiCad 10.0.9 on one Apple silicon Mac (macOS 27) with KiCad's own Python 3.9, on two boards. Intel Macs and Linux are untested. To run the UI on fake data: `pip install -e '.[dev]'` then `python -m velatrace --demo`. Tests: `python -m pytest` (no key or KiCad needed).

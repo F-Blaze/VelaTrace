@@ -90,7 +90,7 @@ python -m venv .venv
 
 On macOS/Linux use `.venv/bin/python`. Demo data is synthetic, with no provider or IPC calls. Read-only inspection: `python -m velatrace --netlist tests/fixtures/audit/necessity.xml`.
 
-Live testing so far: a disposable two-pad board and a few small practice boards passed real Freerouting, matching KiCad 10.0.4 candidate DRC, approval without saving and one-step Undo, on Windows only. Native tests require the paths in [testing instructions](testing.md); otherwise those two tests skip. Earlier synthetic provider calls did not establish exact token parity or complete live provider acceptance. On the one Mac tried (KiCad 10.0.9), VelaTrace did not start; Linux is untested.
+Live testing so far: a disposable two-pad board and a few small practice boards passed real Freerouting, matching KiCad 10.0.4 candidate DRC, approval without saving and one-step Undo, on Windows. Native tests require the paths in [testing instructions](testing.md); otherwise those two tests skip. Earlier synthetic provider calls did not establish exact token parity or complete live provider acceptance. On one Apple silicon Mac (KiCad 10.0.9), version 0.3.0 passed Check design, heavy checks, Vela-routing, DRC, approval, Undo and reject on the demo board, and Check design and heavy checks on KiCad's `pic_programmer`. Intel Macs and Linux are untested.
 
 Repository settings (protected `main`, secret scanning, private vulnerability reporting) are described in [SECURITY.md](../SECURITY.md) and [CONTRIBUTING](../CONTRIBUTING.md). No signed release exists yet.
 

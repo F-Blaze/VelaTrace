@@ -5,13 +5,16 @@
 The most important change: VelaTrace now reads boards whose footprints contain a reference point. On
 KiCad 10.0.7 and newer, 0.2.0 stopped on them.
 
-Tested on Windows with KiCad 10 only. On the one Mac we tried, VelaTrace did not start; Linux is
+VelaTrace now also runs on macOS. This version was tested on one Apple silicon Mac with KiCad 10.0.9;
+earlier versions on Windows with KiCad 10.0.4 and 10.0.6. Intel Macs and Linux are
 untested. No accuracy figures are published for this version.
 
 ### Known issues
-- VelaTrace crashed once while heavy checks were running, on a Mac in a test setup, and it did not
-  happen again. The cause is unknown. KiCad kept running and the board was unchanged.
-- macOS: KiCad's own Python is too old for VelaTrace, and a newer Python chosen in KiCad does not start.
+- VelaTrace crashed once while heavy checks were running, on a Mac in a test setup with
+  Python 3.11, and it did not happen again, also not in 12 runs on KiCad's own Python. It crashed inside
+  PySide, not in a line of VelaTrace; the trigger is unknown. KiCad kept running and the board was unchanged.
+- macOS: keep KiCad's own Python. Any other Python chosen in KiCad does not start, because of a fault in
+  KiCad ([KiCad issue 26014](https://gitlab.com/kicad/code/kicad/-/issues/26014)).
 
 ### Changed
 - `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
