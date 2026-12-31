@@ -517,6 +517,17 @@ class UiTests(unittest.TestCase):
         self.assertIn("Approval blocked: clearance (error): 2", summary)
         self.assertIn("Approve anyway", summary)
 
+    def test_a_drc_answer_that_beats_the_end_of_the_job_still_ends_checking_drc(self):
+        *_, release = self.start_route()
+        self.window.worker = self.window.executor   # as if the routing job's end was not handled yet
+        release.set()
+        deadline = time.monotonic() + 5
+        while self.window._drc_pending and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.window.work_finished()
+        self.assertEqual(self.window.status.text(), "Ready for your decision.")
+
     def test_the_connections_kicad_finds_open_are_drawn(self):
         from velatrace.routing import ValidationReport, plan_digest
         rows = [((("Pad 1 [N] of R1", 1.0, 2.0), ("Track [N] on F.Cu", 5.0, 6.0)),), ((("Pad 1 [N] of R1", 1.0, 2.0),),)]

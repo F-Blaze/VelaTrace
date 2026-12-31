@@ -2311,7 +2311,7 @@ class MainWindow(QMainWindow):
             if len(open_pairs) == report.unconnected_count:   # else KiCad gave no position for one: do not guess
                 self.canvas.missing = open_pairs
             self.canvas.set_state(drc_verdict(session.stage, report), "good" if good else "bad")
-            if self.worker is None:
+            if self.worker is None or self.status.text() == "Checking DRC…":   # another job writes its own line
                 self.status.setText("Ready for your decision." if good else "Approval is blocked.")
                 self.status.setToolTip("")
         self.refresh_actions()

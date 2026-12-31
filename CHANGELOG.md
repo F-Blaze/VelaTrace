@@ -30,7 +30,8 @@
   stopped with "Missing type mapping for ... ReferencePoint". This needed a newer `kicad-python` (0.9.3).
 - The window no longer shows a green check while KiCad DRC is still running, or beside a route that DRC
   blocked. It keeps working until DRC answers, then says "KiCad DRC passed", "Blocked: 3 DRC errors" or
-  "Incomplete: 5 connections missing". A finished design check shows no check mark at all.
+  "Incomplete: 5 connections missing". A finished design check shows no check mark at all. The status
+  line no longer stays on "Checking DRC…" when DRC answers while another job is ending.
 - The route drawing marks every connection that is still open. After KiCad DRC it draws exactly the ones
   KiCad reports; before, a net with some copper showed no line for its missing part.
 - Notifications no longer cover the buttons and the status line below the findings.
