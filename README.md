@@ -45,7 +45,7 @@ Full list: [docs/behavior-and-limits.md](docs/behavior-and-limits.md#built-in-au
 
 You need KiCad 10 (tested on Windows only).
 
-1. In KiCad open the **Plugin and Content Manager**, search for **VelaTrace**, click **Install**, then **Apply Pending Changes**. Without the Plugin Manager (offline, or an older KiCad index), download `VelaTrace-v0.2.0-pcm.zip` from the [v0.2.0 release](https://github.com/F-Blaze/VelaTrace/releases/tag/v0.2.0) and use **Install from File...**. (If you installed earlier with `git clone`, delete that `plugins/VelaTrace` folder first.)
+1. In KiCad open the **Plugin and Content Manager**, search for **VelaTrace**, click **Install**, then **Apply Pending Changes**. Without the Plugin Manager (offline, or an older KiCad index), download the file ending in `-pcm.zip` from the [latest release](https://github.com/F-Blaze/VelaTrace/releases/latest) and use **Install from File...**. (If you installed earlier with `git clone`, delete that `plugins/VelaTrace` folder first.)
 2. When KiCad asks to enable the KiCad API, click **Yes**. (Missed it? **Preferences > Plugins**, tick **Enable KiCad API**.)
 3. Open the PCB Editor. The first start installs about 300 MB of Python packages (about 4 minutes for me), then a VelaTrace button appears. Click it, then **Check design**.
 
@@ -53,7 +53,7 @@ No button? **Preferences > Plugins**, right-click VelaTrace, **Recreate Plugin E
 
 ## Try it safely
 
-Open the demo board in [examples/velatrace-demo](examples/velatrace-demo) (also on the release page as `velatrace-demo-v0.2.0.zip`). It has mistakes planted on purpose. The check only reads your board, so nothing changes.
+Open the demo board in [examples/velatrace-demo](examples/velatrace-demo) (also on the release page). It has mistakes planted on purpose. The check only reads your board, so nothing changes.
 
 ## Routing (optional)
 
@@ -66,9 +66,9 @@ Before routing, see [Details](#details) for the few settings it needs. Try it on
 ## Honest limits
 
 - Some checks are marked **beta** (shown as Info notes, Setup can hide them) and the opt-in heavy checks are **experimental**: they are wrong more often than the rest.
-- **KiCad 10 only**, and **tested on Windows only**.
+- **KiCad 10 only**, and **tested on Windows only**. On the one Mac we tried, VelaTrace did not start.
 - It is a first pass, not a design review. It won't catch every problem a reviewer would, and some findings will be wrong. Treat every result as a hint.
-- Accuracy for 0.2.0 will be measured on boards it has never seen and published after the release.
+- No accuracy figures are published for this version.
 - I built it with AI help. That is exactly why I measure it on boards it has never seen.
 
 ## Feedback
@@ -105,8 +105,8 @@ The optional JLCPCB data files carry no licence statement, and the live lookup u
 
 **Optional AI explanations.** Bring your own key (Gemini or any OpenAI-compatible endpoint) in **Setup**. Token counts and a hard call budget are shown first; the key stays in memory. Setup values: [docs/install.md](docs/install.md).
 
-**Accuracy.** Accuracy for 0.2.0 will be measured on boards it has never seen and published after the release. The reviewers are AI agents (Claude Opus), not human experts. Earlier measurements of older versions are kept as history in [docs/benchmarks](docs/benchmarks); they do not describe this version.
+**Accuracy.** No accuracy figures are published for this version. Earlier measurements of older versions, rated by AI agents (Claude Opus) and not by human experts, are kept as history in [docs/benchmarks](docs/benchmarks); they do not describe this version.
 
 **JLCPCB parts list.** Opt-in download of about 181 MB (800 MB on disk), from the public data of the kicad-jlcpcb-tools project. It gives an offline table with tier, stock and price, flags mismatched LCSC numbers, writes the LCSC field to the board in one undoable step, and exports JLCPCB BOM, placement and Gerber files. It cannot edit the schematic (a KiCad 10 limit).
 
-**Tested on** KiCad 10.0.4 and 10.0.6 on Windows. Linux and macOS are untested. To run the UI on fake data: `pip install -e '.[dev]'` then `python -m velatrace --demo`. Tests: `python -m pytest` (no key or KiCad needed).
+**Tested on** KiCad 10.0.4 and 10.0.6 on Windows. On the one Mac we tried (KiCad 10.0.9), VelaTrace did not start, neither with KiCad's own Python nor with Python 3.11 selected. Linux is untested. To run the UI on fake data: `pip install -e '.[dev]'` then `python -m velatrace --demo`. Tests: `python -m pytest` (no key or KiCad needed).

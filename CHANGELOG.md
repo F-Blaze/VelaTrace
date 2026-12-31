@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (unreleased, draft)
+
+The most important change: VelaTrace now reads boards whose footprints contain a reference point. On
+KiCad 10.0.7 and newer, 0.2.0 stopped on them.
+
+Tested on Windows with KiCad 10 only. On the one Mac we tried, VelaTrace did not start; Linux is
+untested. No accuracy figures are published for this version.
+
+### Known issues
+- VelaTrace crashed once while heavy checks were running, on a Mac in a test setup, and it did not
+  happen again. The cause is unknown. KiCad kept running and the board was unchanged.
+- macOS: KiCad's own Python is too old for VelaTrace, and a newer Python chosen in KiCad does not start.
 
 ### Changed
 - `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
@@ -59,7 +70,7 @@
   without a reference, or says that no part is connected to a net.
 - Findings no longer show an empty pin number for an unnumbered pad or pin.
 
-## 0.2.0 (unreleased, draft)
+## 0.2.0 (2026-12-10)
 
 First stable version. VelaTrace is no longer marked alpha: the version is a plain 0.2.0, and the
 KiCad Plugin Manager lists it as stable. Tested on Windows with KiCad 10 only; Linux and macOS

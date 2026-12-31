@@ -2,7 +2,10 @@
 import json
 from pathlib import Path
 import re
+import tomllib
 import unittest
+
+from velatrace import __version__
 
 MANIFEST = json.loads((Path(__file__).parents[1] / "plugin.json").read_text(encoding="utf-8"))
 # common/api/api_plugin.cpp, API_PLUGIN::IsValidIdentifier
@@ -37,6 +40,17 @@ class ManifestTests(unittest.TestCase):
                     self.assertTrue(action.get(key))
                     for icon in action[key]:
                         self.assertEqual((root / icon).read_bytes()[:8], PNG_SIGNATURE)
+
+    def test_every_file_names_the_same_version_and_the_same_packages(self):
+        root = Path(__file__).parents[1]
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        listed = json.loads((root / "pcm" / "metadata.json").read_text(encoding="utf-8"))["versions"]
+        changelog = re.findall(r"^## (\d\S*)", (root / "CHANGELOG.md").read_text(encoding="utf-8"), re.M)
+        self.assertEqual({project["version"], listed[-1]["version"], changelog[0]}, {__version__})
+        # KiCad installs requirements.txt; pip installs, CI included, use pyproject.toml.
+        needed = [line for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
+                  if line and not line.startswith("#")]
+        self.assertEqual(needed, project["dependencies"])
 
 
 if __name__ == "__main__":

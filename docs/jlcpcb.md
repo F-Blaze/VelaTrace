@@ -26,7 +26,7 @@ and Basic suggestions only; no search, stock or prices).
 ### The schematic is not written
 
 KiCad 10's plugin (IPC) API can edit footprints on the board but not the schematic: the
-`kicad-python` 0.8.0 client marks its whole schematic module as "KiCad 11", and on KiCad 10.0.6
+`kicad-python` 0.9.3 client marks its whole schematic module as "KiCad 11", and on KiCad 10.0.6
 only footprint field updates were verified to work. So VelaTrace writes the PCB side and then
 tells you to run **Tools > Update Schematic from PCB** with **Other fields** ticked, KiCad's
 own way to copy footprint fields back to the symbols. Check the `LCSC` field in the schematic
