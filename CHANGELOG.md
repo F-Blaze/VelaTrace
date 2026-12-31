@@ -19,7 +19,8 @@
   open a finding to see its parts named; click a marked part to open its finding.
 - The route preview shows your board: pads, board edge, unrouted connections, vias, and copper in the
   layer colours of KiCad's default theme, all at one scale. A line under it always says whether the copper
-  is a preview, blocked, or applied. Applied copper stays in view.
+  is a preview, blocked, or applied. Applied copper stays in view; the line says that an Undo in KiCad
+  is not shown there.
 - While Vela-routing works, one bar per round shows how many nets are still in conflict.
 - A small star button at the top of the window opens VelaTrace's GitHub page in your browser.
 

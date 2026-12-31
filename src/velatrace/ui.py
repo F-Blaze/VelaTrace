@@ -2362,8 +2362,8 @@ class MainWindow(QMainWindow):
             self.canvas.clear()
             plan = self.routing.plan
             self.canvas.show_applied(plan)
-            self.canvas.set_state("Applied to your board despite DRC errors. Fix them before manufacturing." if drc_override
-                                  else "Applied to your board. Save in KiCad to keep it.", "bad" if drc_override else "good")
+            self.canvas.set_state("Applied despite DRC errors. Fix them before manufacturing." if drc_override
+                                  else "Applied. Save in KiCad to keep it. Undo is not shown here.", "bad" if drc_override else "good")
             override = (f" Applied despite {self.routing.report.drc_violations} DRC issue(s); the override is "
                         "recorded in the backup journal." if drc_override else "")
             self.note(f"Applied {plan.trace_count} copper track segments and {len(plan.vias)} vias "

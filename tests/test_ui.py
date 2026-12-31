@@ -282,6 +282,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(session.stage, RoutingStage.APPROVED)
         self.assertIsNone(self.window.canvas.plan)
         self.assertTrue(self.window.canvas.applied)  # the copper stays in view, now solid
+        # An Undo in KiCad does not reach this window, so the line must stay true after one.
+        self.assertEqual(self.window.canvas.state[0], "Applied. Save in KiCad to keep it. Undo is not shown here.")
         self.assertEqual(self.window.step_strip.step, 5)
         self.assertFalse(self.window.preview_shown)
         self.assertFalse(self.window.approve_button.isEnabled())
