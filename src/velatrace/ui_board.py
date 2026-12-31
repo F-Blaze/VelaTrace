@@ -127,6 +127,7 @@ class BoardView(QWidget):
         self.hint = hint
         self.pads, self.places, self.outline, self.nets = [], {}, (), []   # places: reference -> pad corners
         self._plan, self._rows, self._vias, self.applied = None, [], [], False
+        self.missing = None   # open connections as KiCad's DRC reports them, (a, b) in mm; None until it has answered
         self.found = {}
         self.marks, self.focus_refs, self.focus_nets = {}, (), ()
         self.rounds, self.state, self.lit = [], ("", ""), set()
@@ -179,6 +180,7 @@ class BoardView(QWidget):
         self._changed()
 
     def _take(self, plan):
+        self.missing = None
         self._rows = _growth(plan) if plan else []
         self._vias = [(v.position_mm[0], -v.position_mm[1], v.spec.diameter_mm, v.spec.drill_mm) for v in plan.vias] if plan else []
 
@@ -332,19 +334,26 @@ class BoardView(QWidget):
                 self._draw_marks(painter, move, c)
         self._draw_foot(painter, c)
 
+    def open_lines(self):
+        """[(net, (a, b))] still without copper: KiCad's own answer, or until then the nets that got none at all."""
+        if self.missing is not None:
+            return [("", pair) for pair in self.missing]
+        routed = {row[6] for row in self._rows}
+        return [(net, line) for net, line in self.nets if net not in routed]
+
     def _draw_nets(self, painter, move, c):
         if self.focus_refs:
             painter.setPen(QPen(_fade(c["focus"], .8), 1.2))
             painter.drawLines([line for net, (a, b) in self.nets if net in self.lit
                                for line in (_line(move, a, b),)])
         elif not self.marks and not self.applied:
-            # Each connection gives way to its copper; a net that got none keeps its lines.
+            # Each connection gives way to its copper; what is still open keeps its line.
             routed = {row[6] for row in self._rows}
-            for lines, left in (([_line(move, a, b) for net, (a, b) in self.nets if net in routed], 1 - self.grown),
-                                ([_line(move, a, b) for net, (a, b) in self.nets if net not in routed], 1.0)):
+            for lines, left in (([line for net, line in self.nets if net in routed], 1 - self.grown),
+                                ([line for _, line in self.open_lines()], 1.0)):
                 if lines and left > 0:
                     painter.setPen(QPen(_fade(c["muted"], .55 * left), .8))
-                    painter.drawLines(lines)
+                    painter.drawLines([_line(move, *line) for line in lines])
 
     def _draw_copper(self, painter, move):
         """Finished pieces are painted once into a pixmap per side, so a frame costs the growing pieces only."""

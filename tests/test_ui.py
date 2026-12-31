@@ -515,6 +515,20 @@ class UiTests(unittest.TestCase):
         self.assertIn("Approval blocked: clearance (error): 2", summary)
         self.assertIn("Approve anyway", summary)
 
+    def test_the_connections_kicad_finds_open_are_drawn(self):
+        from velatrace.routing import ValidationReport, plan_digest
+        rows = [((("Pad 1 [N] of R1", 1.0, 2.0), ("Track [N] on F.Cu", 5.0, 6.0)),), ((("Pad 1 [N] of R1", 1.0, 2.0),),)]
+        for missing, drawn in zip(rows, (((((1.0, 2.0), (5.0, 6.0)),)), None)):   # no position: do not guess
+            def partial(dsn, plan, constraints):
+                return ValidationReport(plan_digest(plan), 0, 1, board_digest=dsn.ticket.board_digest, missing=missing)
+            *_, release = self.start_route(partial)
+            self.assertIsNone(self.window.canvas.missing)
+            release.set()
+            self.wait_drc()
+            self.assertIn("Incomplete: 1 connection missing", self.window.canvas.state[0])
+            self.assertEqual(self.window.canvas.missing, drawn)
+            self.window.preview_shown = False
+
     def test_approve_anyway_is_never_offered_for_shortfall(self):
         from velatrace.routing import RoutingStage
         session, *_ = self.ready_route_preview()

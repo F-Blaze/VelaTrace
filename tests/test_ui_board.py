@@ -104,6 +104,20 @@ class BoardTests(unittest.TestCase):
         self.assertFalse(canvas.applied)
         self.assertEqual((canvas._rows, canvas._vias, canvas.state), ([], [], ("", "")))
 
+    def test_open_connections_are_the_ones_kicad_reports_once_drc_has_answered(self):
+        canvas = RouteCanvas()
+        canvas.resize(400, 300)
+        canvas.set_board(DesignSnapshot((part("R1", 0, 0), part("R2", 3, 4), part("R3", 9, 0)), "ipc-pcb"))
+        canvas.plan = PLAN   # copper on N, none on GND
+        self.assertEqual({net for net, _ in canvas.open_lines()}, {"GND"})
+        canvas.missing = (((2, 4), (8, 0)),)   # N is only partly joined, GND goes through a pour
+        self.assertEqual([line for _, line in canvas.open_lines()], [((2, 4), (8, 0))])
+        self.assertFalse(canvas.grab().isNull())
+        canvas.missing = ()
+        self.assertEqual(canvas.open_lines(), [])
+        canvas.clear()
+        self.assertIsNone(canvas.missing)   # the next route starts without this one's answer
+
     def test_the_outline_is_read_from_edge_cuts_only(self):
         root = ["kicad_pcb", ["gr_line", ["start", "0", "0"], ["end", "5", "0"], ["layer", "Edge.Cuts"]],
                 ["gr_line", ["start", "1", "1"], ["end", "2", "1"], ["layer", "F.SilkS"]], ["gr_line", ["layer", "Edge.Cuts"]]]

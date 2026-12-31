@@ -2307,6 +2307,9 @@ class MainWindow(QMainWindow):
                               timing + f" Preview only: {self.safety.preview_layer_name} graphics do not change copper.")
             good = session.stage == RoutingStage.PREVIEW and report.drc_violations == 0
             self.loader.finish(good)
+            open_pairs = tuple((a[1:], b[1:]) for a, b in (pair for pair in report.missing if len(pair) == 2))
+            if len(open_pairs) == report.unconnected_count:   # else KiCad gave no position for one: do not guess
+                self.canvas.missing = open_pairs
             self.canvas.set_state(drc_verdict(session.stage, report), "good" if good else "bad")
             if self.worker is None:
                 self.status.setText("Ready for your decision." if good else "Approval is blocked.")

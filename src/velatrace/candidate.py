@@ -512,7 +512,8 @@ class SafeCandidateValidator:
             counts[(kind, severity)] += count
         reasons += [f"{kind.replace('_', ' ')} ({severity}): {count} hidden by this project's custom rules (.kicad_dru)"
                     for (kind, severity), count in sorted(counts.items())]
-        unconnected = max(candidate.unconnected for _, candidate in every)
+        fullest = max((candidate for _, candidate in every), key=lambda candidate: candidate.unconnected)
+        unconnected = fullest.unconnected
         # Connections open on the unrouted board (pours filled) are the routing job.
         total = max(max(baseline.unconnected for baseline, _ in every), unconnected)
         report = ValidationReport(plan_digest(plan), max(blocking for blocking, _ in judged) + sum(hidden.values()),
@@ -524,6 +525,6 @@ class SafeCandidateValidator:
                                   preexisting_warnings=max(carried for _, carried in judged),
                                   preexisting_errors=min(preexisting_errors(baseline, candidate)
                                                          for baseline, candidate in passes),
-                                  blocking_reasons=tuple(dict.fromkeys(reasons)))
+                                  blocking_reasons=tuple(dict.fromkeys(reasons)), missing=fullest.missing)
         self.evidence = (dsn.digest, plan_digest(plan), report, items, context, snapshot)
         return report

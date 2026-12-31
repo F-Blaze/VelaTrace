@@ -55,6 +55,7 @@ class ValidationReport:
     # Of drc_violations: errors already on the unrouted board. They still block (use
     # the explicit override), but are reported as not caused by the route.
     preexisting_errors: int = 0
+    missing: tuple = ()  # The open connections as in DrcResult.missing; for the drawing only.
 
     def __post_init__(self):
         for value in (self.drc_violations, self.unconnected_count, self.routed_connections, self.total_connections,
