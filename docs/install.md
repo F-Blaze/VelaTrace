@@ -11,7 +11,7 @@ Verified on Windows with KiCad 10.0.4 / 10.0.6 only. VelaTrace writes to your bo
    Fallback (offline PC, or the listing does not show up): download `VelaTrace-v0.2.0-pcm.zip` from the [latest release](https://github.com/F-Blaze/VelaTrace/releases) and use **Install from File…**. To check the download, compare its SHA-256 (`Get-FileHash .\VelaTrace-v0.2.0-pcm.zip` in PowerShell) with the one in the release notes.
    If you installed earlier with `git clone` (path B), delete that `Documents/KiCad/10.0/plugins/VelaTrace` folder first so KiCad does not load two copies.
 3. During the install KiCad 10.0.6 asks "This plugin requires the KiCad API, which is currently disabled in preferences. Would you like to enable it?": click **Yes**. If you clicked No, tick **Enable KiCad API** in **Preferences → Plugins**.
-4. Open the PCB Editor. First start only: KiCad creates a separate Python environment and installs `requirements.txt` (**kicad-python 0.8.0**, **PySide6-Essentials 6.10.2**, **numpy 2.3.5**; about 300 MB on disk). The VelaTrace button appears when that is done; this took about 4 minutes on our Windows test PC. [Official IPC installation notes](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/for-addon-developers/).
+4. Open the PCB Editor. First start only: KiCad creates a separate Python environment and installs `requirements.txt` (**kicad-python 0.9.3**, **PySide6-Essentials 6.10.2**, **numpy 2.3.5**; about 300 MB on disk). The VelaTrace button appears when that is done; this took about 4 minutes on our Windows test PC. [Official IPC installation notes](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/for-addon-developers/).
 
 ### Troubleshooting
 

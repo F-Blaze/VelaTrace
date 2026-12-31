@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Connectivity-aware component audits and guarded routing for KiCad"
 requires-python = ">=3.11"
 license = "MIT"
-dependencies = ["kicad-python==0.8.0", "PySide6-Essentials==6.10.2", "numpy==2.3.5"]
+dependencies = ["kicad-python==0.9.3", "PySide6-Essentials==6.10.2", "numpy==2.3.5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1", "shapely==2.1.1", "numpy>=1.26,<3"]
