@@ -4,6 +4,8 @@ The audit's core value comes from the deterministic checks in audit_rules, which
 locally with no provider. This session only starts when the user asks for an AI
 explanation; the rule findings are included as context.
 """
+from __future__ import annotations
+
 from collections import Counter
 from dataclasses import asdict
 from enum import Enum

@@ -8,6 +8,8 @@ Callbacks are synchronous. The deadline prevents starting more work and rejects
 late results, but cannot interrupt a running producer or validator. Producers
 receive the remaining seconds and must enforce their own process timeouts.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 import math
 from time import monotonic

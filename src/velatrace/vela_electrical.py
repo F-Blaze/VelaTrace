@@ -8,6 +8,8 @@ and every figure derived from it is flagged ``assumed``.
 All numbers are quasi-static estimates (stackup.thin_microstrip and the IPC-2141
 stripline approximation), not a field solver and not signal-integrity sign-off.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 import math
 import re

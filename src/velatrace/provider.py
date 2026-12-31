@@ -2,6 +2,8 @@
 
 No telemetry, redirect following, arbitrary model tools, or application backend.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 import http.client
 import json

@@ -3,6 +3,8 @@
 This corpus measures routing geometry, not impedance, return paths or SI. All
 copper layers are explicitly signal layers; the dielectric is synthetic data.
 """
+from __future__ import annotations
+
 from dataclasses import asdict, replace
 import hashlib
 import json

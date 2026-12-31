@@ -3,6 +3,8 @@
 This helper only proposes a cleaned RoutePlan. The caller must validate the
 returned plan again before using it for preview or approval.
 """
+from __future__ import annotations
+
 from collections import Counter
 from dataclasses import dataclass
 import math

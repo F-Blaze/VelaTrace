@@ -6,6 +6,8 @@ follow their system theme. Unknown settings always defer to the system/manual UI
 Sources: https://gitlab.com/kicad/code/kicad/-/blob/master/common/settings/common_settings.cpp
 https://gitlab.com/kicad/code/kicad/-/blob/master/include/settings/common_settings.h
 """
+from __future__ import annotations
+
 import json
 import os
 from pathlib import Path

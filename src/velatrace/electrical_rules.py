@@ -4,6 +4,8 @@ Widths are exact routing targets; clearance is a minimum. Allowed layers govern
 tracks, not the copper barrel of a via. This does not prove impedance, return-path
 continuity, or differential coupling. The caller must also run candidate DRC.
 """
+from __future__ import annotations
+
 from copy import deepcopy
 from dataclasses import dataclass
 import math

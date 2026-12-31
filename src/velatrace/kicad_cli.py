@@ -1,4 +1,6 @@
 """Official CLI fallbacks. Only temporary reports/netlists are written here."""
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -17,6 +19,7 @@ from .errors import CapabilityError, ExportUnavailable, RoutingCancelled, Valida
 from .models import DesignSnapshot
 from .netlist import read_xml_netlist
 from .sexpr import QuotedAtom, parse, render
+from .temporary import TemporaryDirectory
 
 
 def local_tool_environment() -> dict[str, str]:
@@ -268,7 +271,7 @@ class KiCadCli:
         # kicad-cli re-saves kicad_common.json when it exits; printing the version needs no settings, so it gets
         # an empty private folder and never rewrites the user's own (it set their working_dir before).
         try:
-            with tempfile.TemporaryDirectory(prefix="velatrace-version-", ignore_cleanup_errors=True) as private:
+            with TemporaryDirectory(prefix="velatrace-version-") as private:
                 environment = self._environment()
                 environment["KICAD_CONFIG_HOME"] = private
                 result = subprocess.run([str(self.executable), "version"], shell=False, cwd=private,
@@ -317,7 +320,7 @@ class KiCadCli:
         schematic = Path(schematic).resolve(strict=True)
         if schematic.suffix.lower() != ".kicad_sch":
             raise ValidationError("Select a KiCad schematic file.")
-        with tempfile.TemporaryDirectory(prefix="velatrace-netlist-", ignore_cleanup_errors=True) as directory:
+        with TemporaryDirectory(prefix="velatrace-netlist-") as directory:
             output = Path(directory) / "netlist.xml"
             # Private settings: kicad-cli rewrites kicad_common.json (working_dir) on exit,
             # and the user's own settings folder must only ever be read.
@@ -403,7 +406,7 @@ class KiCadCli:
                     "KiCad 9 cannot refill zones through the CLI; zone-bearing candidate DRC is unavailable.")
             arguments.append("--refill-zones")
         home = self._drc_config_home(footprint_libraries(board_text))
-        with tempfile.TemporaryDirectory(prefix="velatrace-drc-", ignore_cleanup_errors=True) as directory:
+        with TemporaryDirectory(prefix="velatrace-drc-") as directory:
             output = Path(directory) / "drc.json"
             arguments += ["--output", str(output)]
             status = self._run([*arguments, *parity, str(candidate)], candidate.parent, (0, 5), home)
@@ -457,7 +460,7 @@ class KiCadCli:
         )).encode()).hexdigest()
 
         parity = []
-        with tempfile.TemporaryDirectory(prefix="velatrace-zone-refill-", ignore_cleanup_errors=True) as folder:
+        with TemporaryDirectory(prefix="velatrace-zone-refill-") as folder:
             folder = Path(folder)
             staged = folder / candidate.name
             staged.write_bytes(source_bytes)

@@ -4,6 +4,8 @@ Adapters must validate a candidate copy with actual KiCad DRC before approval.
 No method here edits a board or invokes a shell. The writer is the sole mutation
 boundary, and must re-check the board digest and backup before any mutation.
 """
+from __future__ import annotations
+
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from enum import Enum

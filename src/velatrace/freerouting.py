@@ -3,6 +3,8 @@
 Java 21's process-local security policy denies Java networking. This is not an
 OS sandbox for hostile native code: the immutable official JAR is a trust anchor.
 """
+from __future__ import annotations
+
 import atexit
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from .errors import CapabilityError, RoutingCancelled, ValidationError
 from .kicad_cli import find_tool
 from .ses import number
 from .sexpr import JoinedAtom, QuotedAtom, one, parse
+from .temporary import TemporaryDirectory
 
 VERSION = "2.1.0"
 JAR_SHA256 = "2c07d58f75dac03782664081e7a58b41c25400d871a9fcf166a2ea6fe60d5def"
@@ -541,7 +544,7 @@ class Freerouting:
         self._check_installation()
         # Only clean up the directory this call creates. Other matching directories
         # may belong to another running router or contain files owned by the user.
-        with tempfile.TemporaryDirectory(prefix="startup-", dir=self.work_directory, ignore_cleanup_errors=True) as name:
+        with TemporaryDirectory(prefix="startup-", dir=self.work_directory) as name:
             directory = Path(name)
             self._check_java(directory)
             self._prepare(directory)
@@ -612,7 +615,7 @@ class Freerouting:
                 except BaseException:
                     self._stop_warm()
                     raise
-            with tempfile.TemporaryDirectory(prefix="job-", dir=warm.directory, ignore_cleanup_errors=True) as name:
+            with TemporaryDirectory(prefix="job-", dir=warm.directory) as name:
                 directory = Path(name)
                 copied = directory / dsn.path.name
                 copied.write_text(text, encoding="utf-8")
@@ -688,7 +691,7 @@ class Freerouting:
         if cancel.is_set():
             raise RoutingCancelled(CANCELLED)
         self._check_installation()
-        with tempfile.TemporaryDirectory(prefix="route-", dir=self.work_directory, ignore_cleanup_errors=True) as name, \
+        with TemporaryDirectory(prefix="route-", dir=self.work_directory) as name, \
                 _pinned_jar(self.jar, Path(name)) as jar:
             # From here to the end of the run the JAR is the verified one: the JVM
             # launches below would otherwise leave time to swap the file.

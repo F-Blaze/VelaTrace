@@ -2,8 +2,9 @@
 import json
 from pathlib import Path
 import re
-import tomllib
 import unittest
+
+import pytest
 
 from velatrace import __version__
 
@@ -42,6 +43,7 @@ class ManifestTests(unittest.TestCase):
                         self.assertEqual((root / icon).read_bytes()[:8], PNG_SIGNATURE)
 
     def test_every_file_names_the_same_version_and_the_same_packages(self):
+        tomllib = pytest.importorskip("tomllib")   # Python 3.11
         root = Path(__file__).parents[1]
         project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
         listed = json.loads((root / "pcm" / "metadata.json").read_text(encoding="utf-8"))["versions"]
@@ -51,6 +53,8 @@ class ManifestTests(unittest.TestCase):
         needed = [line for line in (root / "requirements.txt").read_text(encoding="utf-8").splitlines()
                   if line and not line.startswith("#")]
         self.assertEqual(needed, project["dependencies"])
+        # KiCad offers the plugin only to a Python this new; launch.py must not then refuse it.
+        self.assertEqual(project["requires-python"], ">=" + MANIFEST["runtime"]["min_version"])
 
 
 if __name__ == "__main__":

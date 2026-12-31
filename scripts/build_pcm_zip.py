@@ -96,7 +96,7 @@ def build(tag: str, pcm_version: str, out: Path, allow_dirty: bool = False) -> d
     demo_sha, demo_size = _digest(demo_zip)
     # Upload with the release: the in-plugin Update button refuses a release without it.
     sums = out / "SHA256SUMS"
-    sums.write_text(f"{sha}  {zip_name}\n{demo_sha}  {demo_zip.name}\n", encoding="utf-8", newline="\n")
+    sums.write_bytes(f"{sha}  {zip_name}\n{demo_sha}  {demo_zip.name}\n".encode())
     return {"sha256sums": sums, "pcm_zip": pcm_zip, "sha256": sha, "download_size": size, "install_size": install_size,
             "demo_zip": demo_zip, "demo_sha256": demo_sha, "demo_size": demo_size}
 

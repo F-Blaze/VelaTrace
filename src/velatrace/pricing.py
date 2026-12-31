@@ -1,4 +1,6 @@
 """Optional pricing for the actual flagged set, with local arithmetic and fallback."""
+from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256

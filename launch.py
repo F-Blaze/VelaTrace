@@ -46,8 +46,8 @@ def undo_interrupted_update(root):
 
 
 def main():
-    if sys.version_info < (3, 11):
-        raise SystemExit("VelaTrace requires Python 3.11 or newer. Configure KiCad's plugin interpreter.")
+    if sys.version_info < (3, 9):
+        raise SystemExit("VelaTrace requires Python 3.9 or newer. Configure KiCad's plugin interpreter.")
     here = Path(__file__).resolve().parent
     try:
         undo_interrupted_update(here)

@@ -13,6 +13,8 @@ Public interface (rules should use only these):
 
 Everything here is an estimate from names and geometry, not signal-integrity sign-off.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 import json

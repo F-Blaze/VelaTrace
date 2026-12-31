@@ -3,6 +3,8 @@
 No API in this module saves over the user's board file. Approved copper remains
 in KiCad's undo history until the user saves it using KiCad.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 import hashlib
 import json

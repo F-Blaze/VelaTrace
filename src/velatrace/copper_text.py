@@ -5,12 +5,13 @@ Each rendered stroke is enclosed by a rectangle. Unsupported SVG/font geometry
 is refused, never silently omitted. These obstacles supplement DSN geometry;
 original-board DRC is still mandatory after routing.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 import hashlib
 import math
 from pathlib import Path
 import re
-import tempfile
 import xml.etree.ElementTree as ET
 
 from .candidate import SafeCandidateValidator, context_matches, project_context, read_board
@@ -18,6 +19,7 @@ from .copper_obstacles import CopperObstacle, compile_copper_keepouts
 from .dsn import DsnInput, file_digest
 from .errors import CapabilityError, ValidationError
 from .sexpr import children, one, render
+from .temporary import TemporaryDirectory
 
 _NUMBER = r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
 _TOKEN = re.compile(r'[ML]|' + _NUMBER)
@@ -217,7 +219,7 @@ def extract_copper_text(board_path, cli):
     header = [node for node in root[1:] if isinstance(node, list) and node[0] in {
         'version', 'generator', 'generator_version', 'general', 'paper', 'layers', 'setup', 'net', 'title_block'}]
     obstacles = []
-    with tempfile.TemporaryDirectory(prefix='velatrace-copper-text-', ignore_cleanup_errors=True) as folder:
+    with TemporaryDirectory(prefix='velatrace-copper-text-') as folder:
         folder = Path(folder)
         for index, node in enumerate(texts):
             work = folder/str(index)

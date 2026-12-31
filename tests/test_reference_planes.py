@@ -1,5 +1,8 @@
 from dataclasses import replace
+import sys
 import unittest
+
+import pytest
 
 from velatrace.errors import ValidationError
 from velatrace.reference_planes import ReferenceRequirement, check_reference_coverage, reference_regions
@@ -8,6 +11,7 @@ from velatrace.ses import RoutePlan, Track, Via, ViaSpec
 from velatrace.sexpr import children, one, parse, render
 
 
+pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason="Shapely 2.1.1 needs Python 3.10")
 REQ = ReferenceRequirement('SIG', 'F.Cu', 'In1.Cu', 'GND')
 BOARD = '''(kicad_pcb (version 20241229) (layers
  (0 "F.Cu" signal) (4 "In1.Cu" power) (6 "In2.Cu" power) (2 "B.Cu" signal))

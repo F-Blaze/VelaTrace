@@ -5,7 +5,7 @@
   "description": "Connectivity-aware component audit and guarded routing (Vela-routing) for KiCad 10 (Windows-tested).",
   "runtime": {
     "type": "python",
-    "min_version": "3.11"
+    "min_version": "3.9"
   },
   "actions": [
     {

@@ -9,6 +9,8 @@ left out is listed in ``Board.notes``), blind/buried vias, trapezoid/chamfer cor
 (treated as their full rectangle). Existing tracks are obstacles only;
 existing vias are treated as pads of their net, so they get connected.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 import json

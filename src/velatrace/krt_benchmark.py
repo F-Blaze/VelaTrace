@@ -8,13 +8,13 @@ import hashlib
 import math
 from pathlib import Path
 import sys
-import tempfile
 import time
 
 from .candidate import project_context, context_matches, trusted_via_catalog
 from .dsn import file_digest
 from .errors import CapabilityError, ValidationError
 from .freerouting import local_path, run_bounded
+from .temporary import TemporaryDirectory
 
 
 KRT_VERSION = "0.22.1"
@@ -108,7 +108,7 @@ class KrtBenchmarkBackend:
                 or file_digest(self.root/'rust_router/grid_router.pyd') != KRT_WINDOWS_SHA256):
             raise CapabilityError("KRT changed since startup; nothing was accepted.")
         self.last_log, self.last_board = '', ''
-        with tempfile.TemporaryDirectory(prefix='krt-', dir=self.directory, ignore_cleanup_errors=True) as name:
+        with TemporaryDirectory(prefix='krt-', dir=self.directory) as name:
             folder = Path(name)
             board = folder/'crossed.kicad_pcb'
             for path, data in captured.items():

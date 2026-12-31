@@ -3,6 +3,8 @@
 This intentionally narrow estimate uses an ideal zero-thickness microstrip
 model. It is neither impedance validation nor signal-integrity approval.
 """
+from __future__ import annotations
+
 from dataclasses import asdict, dataclass
 import hashlib
 import json
