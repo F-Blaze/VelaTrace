@@ -37,7 +37,7 @@ def find_tool(tool: str | Path, *, forbidden=()) -> Path | None:
 
     A bare name is searched in the absolute PATH folders, then next to the Python that
     started this one (KiCad's bundled python.exe sits beside kicad-cli.exe and the plugin
-    venv inherits it): never in the working directory (where shutil.which and Windows itself look first) and never in a
+    venv inherits it; in macOS's KiCad.app it is in Contents/MacOS): never in the working directory (where shutil.which and Windows itself look first) and never in a
     `forbidden` folder (the project being opened), so a downloaded project cannot
     supply the program. For the same reason a configured path must be absolute.
     On Windows a bare name means the native .exe; callers refuse scripts."""
@@ -50,6 +50,8 @@ def find_tool(tool: str | Path, *, forbidden=()) -> Path | None:
         banned = {Path(folder).resolve() for folder in (Path.cwd(), *forbidden)}
         folders = [*os.environ.get("PATH", "").split(os.pathsep),
                    os.path.dirname(getattr(sys, "_base_executable", None) or sys.executable)]
+        if sys.platform == "darwin":   # KiCad.app/Contents/Frameworks/Python.framework/... -> Contents/MacOS
+            folders += [folder.parent / "MacOS" for folder in Path(sys.base_prefix).parents if folder.name == "Frameworks"]
         candidates = [Path(folder) / text for folder in folders if folder and Path(folder).is_absolute()]
     for candidate in candidates:
         try:

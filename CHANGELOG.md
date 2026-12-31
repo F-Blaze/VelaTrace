@@ -39,6 +39,9 @@ untested. No accuracy figures are published for this version.
 - **Check design** and **Route board** now read boards whose footprints contain a reference point, such
   as many DIP packages, D-sub connectors, buttons and through-hole LEDs. On KiCad 10.0.7 and newer they
   stopped with "Missing type mapping for ... ReferencePoint". This needed a newer `kicad-python` (0.9.3).
+- macOS: VelaTrace runs on KiCad's own Python 3.9. Before, the button never appeared. Python 3.11 and
+  newer, as in KiCad for Windows, keep the same `numpy` and `PySide6`.
+- macOS: **Route board** finds `kicad-cli` inside `KiCad.app` when KiCad was started from the Dock.
 - The window no longer shows a green check while KiCad DRC is still running, or beside a route that DRC
   blocked. It keeps working until DRC answers, then says "KiCad DRC passed", "Blocked: 3 DRC errors" or
   "Incomplete: 5 connections missing". A finished design check shows no check mark at all. The status
