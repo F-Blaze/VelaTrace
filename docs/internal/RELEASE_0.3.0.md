@@ -95,10 +95,27 @@ that 0.2.0 could not read then passed every step of the middle column.
 
 **Automated tests on the Mac:** 2,513 passed and 23 skipped with KiCad's own Python 3.9.13 (10 of the skipped
 need `shapely` 2.1.1, which has no version for 3.9; the plugin does not ship it); 2,524 passed and 12 skipped with
-Python 3.11. Run with the real KiCad 10.0.9: 34 passed, none skipped. A Python 3.9 job on GitHub is written but not
-added yet.
+Python 3.11. Run with the real KiCad 10.0.9: 34 passed, none skipped. GitHub now also runs the suite on macOS with
+Python 3.9 and on Windows.
 
-**Not tested:** 0.3.0 on Windows, Intel Macs (all packages exist for them, nothing was run), Linux, the Update button
+## Scripted test on Windows, 2027-01-01
+
+On GitHub's Windows Server 2025 machines with KiCad 10.0.9 and scratch settings
+([run](https://github.com/F-Blaze/VelaTrace/actions/runs/53208888644)). KiCad built the environment itself (Python
+3.11.18). A script drove the VelaTrace window against the open PCB Editor.
+
+| Board | Published 0.2.0 | This branch |
+|---|---|---|
+| Demo board | 23 parts read | 23 parts; 1 error, 4 savings, 1 note |
+| Demo board plus one reference point | Stops with the ReferencePoint message | Same findings. Route, KiCad DRC passed, approve (120 tracks, 6 vias); one Undo, a reject, and an Undo of the LCSC write each gave the original file back |
+| `pic_programmer` (KiCad's demo) | Stops with the ReferencePoint message | 57 parts, 3 notes |
+
+The saved boards were unchanged by Check design. The tests that need a real KiCad: 34 passed, none skipped.
+
+This does not replace the laptop test: no PCM zip, toolbar button, real mouse, update or heavy checks, and the machines
+have no graphics card, so KiCad drew in software.
+
+**Not tested:** 0.3.0 on a normal Windows PC (see the scripted test above), Intel Macs (all packages exist for them, nothing was run), Linux, the Update button
 against GitHub, Freerouting, AI features, a live partly routed board.
 
 ## Before tagging
