@@ -170,7 +170,7 @@ class KiCadCliTests(unittest.TestCase):
         cli = object.__new__(KiCadCli)
         cli._exportable, cli._export_lock = set(), threading.Lock()
         with tempfile.TemporaryDirectory() as directory:
-            board = Path(directory) / "board.kicad_pcb"
+            board = Path(directory).resolve() / "board.kicad_pcb"  # drc() resolves it too
             board.write_text("fixture")
             calls = []
             def run(args, cwd, allowed_exit_codes, config_home):

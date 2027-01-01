@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 try:
     from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QRectF, Qt
@@ -31,6 +31,9 @@ class UiStyleTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        allowed = patch("velatrace.ui_effects.system_motion", lambda: True)  # Windows may have animations switched off
+        allowed.start()
+        self.addCleanup(allowed.stop)
         set_motion(True)
         self.temp = tempfile.TemporaryDirectory()
         self.window = MainWindow(demo=True, config_dir=Path(self.temp.name))
