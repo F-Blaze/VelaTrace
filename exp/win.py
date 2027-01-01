@@ -19,7 +19,7 @@ def boards(root):
 def profile(root):
     c = root / "config/10.0"; c.mkdir(parents=True)
     (c / "kicad_common.json").write_text(json.dumps({"api": {"enable_server": True, "interpreter_path": ""}, "meta": {"version": 6},
-        "do_not_show_again": {"data_collection_prompt": True, "update_check_prompt": True}, "session": {"remember_open_files": False}}))
+        "do_not_show_again": {"data_collection_prompt": True, "update_check_prompt": True}, "session": {"remember_open_files": False}, "graphics": {"canvas_type": 2}}))   # software rendering: the runner has no OpenGL 2.1
     t = (KICAD / "share/kicad/template").as_posix()
     for kind, file in (("fp", "fp-lib-table"), ("sym", "sym-lib-table"), ("design_block", "design-block-lib-table")):
         (c / file).write_text(f'({kind}_lib_table\n\t(version 7)\n\t(lib (name "KiCad") (type "Table") (uri "{t}/{file}") (options "") (descr "x"))\n)\n')
@@ -40,6 +40,8 @@ def main(tag, runs):
             probe = found and subprocess.run([found[0], "-c", "import kipy, numpy, PySide6.QtWidgets, sys; from kipy import KiCad; print(KiCad(timeout_ms=5000).get_board().name)"],
                                         env=env, capture_output=True, timeout=60)
             if probe and probe.returncode == 0: python = found[0]; break
+            subprocess.run(["powershell", "-NoProfile", "-Command", "$p = Get-Process pcbnew -ErrorAction SilentlyContinue | ? MainWindowTitle -eq 'Information'; "
+                "if ($p) { 'pressing OK on the OpenGL message'; $s = New-Object -ComObject WScript.Shell; [void]$s.AppActivate($p.Id); Start-Sleep -m 300; $s.SendKeys('{ENTER}') }"], timeout=60)
             if time.time() > next_shot: shot(f"wait-{int(time.time() - begin)}"); next_shot += 45
             time.sleep(3)
         shot(f"{tag}-{folder}".replace(" ", "_"))
@@ -55,5 +57,5 @@ def main(tag, runs):
             try: failed |= bool(subprocess.run([python, str(REPO / "exp/scenario.py"), str(plugin), str(board), mode], env=env, timeout=400).returncode)
             except subprocess.TimeoutExpired: say("scenario timed out"); shot("timeout"); failed = True
         editor.kill(); editor.wait(); time.sleep(2)
-    say("#####", tag, "FAILED STEPS" if failed else "ALL PASS")
+    say("#####", tag, "FAILED STEPS" if failed else "ALL PASS"); sys.exit(failed)
 if __name__ == "__main__": main(sys.argv[1], [r.split(":") for r in sys.argv[2:]])
