@@ -34,15 +34,22 @@ def main(tag, runs):
         if board is None: say("no board", folder); failed = True; continue
         say("=====", tag, folder, mode); log = open(W / f"{tag.replace('/', '_')}-{folder}.log".replace(" ", "_"), "w")
         editor = subprocess.Popen([str(KICAD / "bin/pcbnew.exe"), str(board)], env=env, stdout=log, stderr=log)
-        python = None; end = time.time() + 420
+        python = None; begin = time.time(); next_shot = begin + 20; end = begin + 300
         while time.time() < end:   # KiCad builds the plugin's environment itself on the first start
             found = glob.glob(str(root / "cache/**/com.fblaze.velatrace/Scripts/python.exe"), recursive=True)
-            if found and subprocess.run([found[0], "-c", "import kipy, numpy, PySide6.QtWidgets, sys; from kipy import KiCad; print(KiCad(timeout_ms=5000).get_board().name)"],
-                                        env=env, capture_output=True, timeout=60).returncode == 0: python = found[0]; break
+            probe = found and subprocess.run([found[0], "-c", "import kipy, numpy, PySide6.QtWidgets, sys; from kipy import KiCad; print(KiCad(timeout_ms=5000).get_board().name)"],
+                                        env=env, capture_output=True, timeout=60)
+            if probe and probe.returncode == 0: python = found[0]; break
+            if time.time() > next_shot: shot(f"wait-{int(time.time() - begin)}"); next_shot += 45
             time.sleep(3)
         shot(f"{tag}-{folder}".replace(" ", "_"))
         if python is None:
             say("KiCad's API or environment never became ready; editor exit code:", editor.poll(), "envs:", glob.glob(str(root / "cache/**/com.fblaze.velatrace/*"), recursive=True)); failed = True
+            if probe: say("last probe:", probe.stdout.decode(errors="replace")[-500:], probe.stderr.decode(errors="replace")[-1500:])
+            for base in (root / "cache", root / "config", Path(os.environ["LOCALAPPDATA"]) / "KiCad", Path(os.environ["APPDATA"]) / "kicad", Path(os.environ["TEMP"]) / "kicad"):
+                say("tree", base, [str(x.relative_to(base)) for x in list(base.glob("**/*"))[:60] if "site-packages" not in str(x)])
+            subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Process | ? {$_.MainWindowTitle -or $_.Name -match 'pcbnew|kicad|python'} | Format-Table Id,Name,MainWindowTitle,Responding -Auto | Out-String -Width 200"])
+            log.flush(); say("KiCad log tail:", open(log.name, errors="replace").read()[-3000:])
         else:
             say("environment built by KiCad:", python)
             try: failed |= bool(subprocess.run([python, str(REPO / "exp/scenario.py"), str(plugin), str(board), mode], env=env, timeout=400).returncode)
