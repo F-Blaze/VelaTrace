@@ -654,6 +654,16 @@ def test_coverage_note_when_no_ground_is_named():
     assert rules(design(ic(), cap()), "audit") == []
 
 
+def test_an_open_board_without_pin_names_says_which_checks_were_skipped():
+    def chip(ref, name=""):
+        return part(ref, "MCU", "Package_QFP:LQFP-48", ("1", "+3V3", name), ("2", "GND", name))
+    def note(*parts, source="ipc-pcb"):
+        return [(f.title, f.refs) for f in rules(dataclasses.replace(design(*parts), source=source), "audit")]
+    assert note(chip("U1"), chip("U2"), cap()) == [("Pin names are missing; the checks that need them were skipped", ("U1", "U2"))]
+    assert note(chip("U1", "VDD"), chip("U2")) == [("1 part has no pin names; the checks that need them were skipped", ("U2",))]
+    assert note(chip("U1", "VDD"), cap()) == note(cap()) == note(chip("U1"), source="kicad-xml") == []
+
+
 # --- engine -----------------------------------------------------------------------------
 
 def test_run_rules_sorts_by_severity_and_isolates_failing_providers():

@@ -1917,7 +1917,7 @@ def check_values(snapshot: DesignSnapshot) -> list[Finding]:
 
 
 def check_coverage(snapshot: DesignSnapshot) -> list[Finding]:
-    """Say when net names are too generic or pins have no number, instead of a silent all-clear."""
+    """Say when net names are too generic or pins have no name or number, instead of a silent all-clear."""
     design = _Design(snapshot)
     findings = []
     refs = tuple(comp.reference for comp in snapshot.components
@@ -1929,6 +1929,19 @@ def check_coverage(snapshot: DesignSnapshot) -> list[Finding]:
             refs, evidence=f"{', '.join(refs[:6])}{', …' if len(refs) > 6 else ''}: KiCad's netlist lists only one "
             "unnumbered pin per part and net, so checks for open, single or undriven pins stay silent on them.",
             fix="Give every pin of these symbols a number in the Symbol Editor. KiCad also needs it to match pins to pads."))
+    if snapshot.source == "ipc-pcb":   # ipc.with_pin_data found nothing for them in the saved board file
+        chips = [comp for comp in snapshot.components if design.kind[comp.reference] in {"ic", "module"}]
+        bare = tuple(comp.reference for comp in chips if not any(pin.name or pin.electrical_type for pin in comp.pins))
+        if bare:
+            findings.append(Finding(
+                "audit.coverage", Severity.INFO,
+                ("Pin names are missing" if len(bare) == len(chips) else
+                 f"{len(bare)} part{'s have' if len(bare) != 1 else ' has'} no pin names")
+                + "; the checks that need them were skipped", bare,
+                evidence=f"{', '.join(bare[:6])}{', …' if len(bare) > 6 else ''}: the saved board file gives no pin names or "
+                "types for these parts, so checks for open inputs, unpowered pins, USB, crystals and more stay silent.",
+                fix="Save the board in KiCad and check again. If this note stays, run Tools > Update PCB from Schematic and "
+                "save, or check the schematic file instead."))
     if design.grounds or not design.nodes:
         return findings
     return findings + [Finding(

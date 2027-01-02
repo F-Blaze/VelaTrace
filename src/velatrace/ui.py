@@ -37,7 +37,7 @@ from .dsn import ExportTicket, accept_export, export_live
 from .errors import ExportUnavailable, RoutingCancelled, ValidationError
 from .findings import Finding, Severity
 from .flags import Bucket, Function, Verdict
-from .ipc import COPPER_TIMEOUT_MS, COPPER_UNREAD, KiCadReader
+from .ipc import COPPER_TIMEOUT_MS, COPPER_UNREAD, KiCadReader, with_pin_data
 from .jlc_catalog import best_parts_db
 from .kicad_cli import KiCadCli, sweep_stale_settings
 from .rules_copper import schematic_sync
@@ -1653,7 +1653,7 @@ class MainWindow(QMainWindow):
             reader = safety = None
             if choice == 0:
                 reader = KiCadReader.connect()
-                snapshot = reader.read_board()  # light: no routed copper (see run_heavy_checks)
+                snapshot = with_pin_data(reader.read_board())  # light: no routed copper (see run_heavy_checks)
                 if snapshot.path:
                     safety = BoardSafety(reader.client.get_board(), snapshot.path, journal_dir=self.config_dir / "journals")
             elif choice == 1:
