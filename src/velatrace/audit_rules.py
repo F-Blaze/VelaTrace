@@ -290,6 +290,12 @@ def two_terminal_nets(comp: Component) -> tuple[str, str] | None:
     return nets[0], nets[1]
 
 
+# Three digits as printed on a chip resistor: an E24 value and the number of zeros. 102 and the like are also E96 values
+# in ohms, so those stay ohms.
+_SMD_CODE = re.compile(r"(?:1[01235680]|2[0247]|3[0369]|4[37]|5[16]|6[28]|75|82|91)[1-5]")
+_E96 = frozenset(round(Decimal(10 ** (k / 96)), 2) for k in range(96))
+
+
 def parse_resistance(value: str) -> Decimal | None:
     """Ohms from 10k, 4k7, 4.7kΩ, 2,2k, 100R, 4R7, 0R, 0.2mR, 1M, 10 kOhm, "10k 1%"; None if unclear.
 
@@ -306,7 +312,11 @@ def parse_resistance(value: str) -> Decimal | None:
     number = number.replace(",", ".")  # European decimal comma: 2,2k
     if tail and "." in number:
         return None
+    if re.fullmatch(r"0\d*[1-9]\d*|603|805", value.strip()):
+        return None  # "0603" is the package size, not a resistance (402 Ω exists, 603 and 805 are in no E series)
     amount = Decimal(number + ("." + tail if tail else ""))
+    if _SMD_CODE.fullmatch(value.strip()) and amount / 100 not in _E96:
+        return Decimal(value.strip()[:2]).scaleb(int(value.strip()[2]))  # "103" as printed on the part: 10 kΩ
     scale = {"k": 3, "K": 3, "M": 6, "G": 9, "m": -3, "r": 0, "R": 0, None: 0}[unit]
     return amount.scaleb(scale)
 
@@ -2649,6 +2659,9 @@ BETA_RULES = frozenset({"decoupling.missing", "i2c.pullup.missing",
                         # Rail-name check (2026-11): not yet measured on unseen boards.
                         "power.rail_split", "connector.qwiic_pinout", "transistor.p_low_side",
                         "power.bypass_pin_cap", "protection.tvs_standoff",
+                        # Never measured, and often caused by the symbol rather than the board (2027-01).
+                        "net.output_contention", "power.rail_voltage_mismatch", "power.vcap_missing",
+                        "power.mounting_hole_rail",
                         "value.dnp_not_marked", "part.pinout_mismatch",
                         # Contributor rule (b7f4360): 0/1 on holdout4, not yet measured further.
                         "connector.usbc_cc_missing",

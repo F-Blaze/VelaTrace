@@ -302,13 +302,15 @@ def _supervisor_vs_programmer(design: _Design) -> list[Finding]:
 
 
 def check_output_contention(snapshot: DesignSnapshot) -> list[Finding]:
-    """Two or more push-pull output pins from different parts on one net."""
+    """Two or more push-pull output pins of different chips on one net. Other symbols (bus slots, key switches,
+    oscillators fitted as alternatives) often type a pin "output" that drives nothing by itself."""
     design = _Design(snapshot)
     findings = []
     for net, nodes in design.nodes.items():
         if net in design.grounds or net in design.supplies:
             continue
         drivers = [(comp, pin) for comp, pin in nodes if _base_type(pin) == "output" and not comp.dnp
+                   and design.kind[comp.reference] in {"ic", "module"}
                    and not _TRANSISTOR_PIN.fullmatch(_name(pin.name))]  # a transistor terminal is not push-pull
         refs = sorted({comp.reference for comp, _ in drivers})
         if len(refs) < 2:
