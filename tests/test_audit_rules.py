@@ -78,6 +78,8 @@ def test_i2c_names(net, line):
 @pytest.mark.parametrize("text,ohms", [("10k", 10000), ("4k7", 4700), ("4.7kΩ", 4700), ("100R", 100),
                                        ("4R7", Decimal("4.7")), ("0R", 0), ("0", 0), ("1M", 1000000),
                                        ("10m", Decimal("0.010")), ("10 kOhm", 10000), ("10 k", 10000), ("10k 1%", 10000),
+                                       ("103", 10000), ("472", 4700), ("000", 0), ("102", 102), ("470", 470), ("511", 511),
+                                       ("0603", None), ("0402", None), ("603", None), ("402", 402),
                                        ("R", None), ("DNP", None), ("100nF", None)])
 def test_parse_resistance(text, ohms):
     assert parse_resistance(text) == (None if ohms is None else Decimal(ohms))
@@ -652,6 +654,16 @@ def test_coverage_note_when_no_ground_is_named():
                           ("1", "Net-(J1-Pin_1)"), ("2", "Net-(J1-Pin_2)")))
     assert [f.rule for f in rules(unnamed, "audit")] == ["audit.coverage"]
     assert rules(design(ic(), cap()), "audit") == []
+
+
+def test_an_open_board_without_pin_names_says_which_checks_were_skipped():
+    def chip(ref, name=""):
+        return part(ref, "MCU", "Package_QFP:LQFP-48", ("1", "+3V3", name), ("2", "GND", name))
+    def note(*parts, source="ipc-pcb"):
+        return [(f.title, f.refs) for f in rules(dataclasses.replace(design(*parts), source=source), "audit")]
+    assert note(chip("U1"), chip("U2"), cap()) == [("Pin names are missing; the checks that need them were skipped", ("U1", "U2"))]
+    assert note(chip("U1", "VDD"), chip("U2")) == [("1 part has no pin names; the checks that need them were skipped", ("U2",))]
+    assert note(chip("U1", "VDD"), cap()) == note(cap()) == note(chip("U1"), source="kicad-xml") == []
 
 
 # --- engine -----------------------------------------------------------------------------

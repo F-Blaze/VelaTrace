@@ -7,8 +7,9 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .copper import read_copper_ipc
-from .errors import CapabilityError
+from .candidate import read_board as read_board_file
+from .copper import pad_pins, plain_net, read_copper_ipc
+from .errors import CapabilityError, ValidationError
 from .models import Component, DesignSnapshot, Pin
 
 
@@ -37,6 +38,25 @@ def _pin(fp: Any, pad: Any, bottom: bool) -> Pin:
         pass
     return Pin(pad.number, pad.net.name, position_mm=position, offset_mm=offset, through_hole=through_hole,
                size_mm=size)
+
+
+def with_pin_data(snapshot: DesignSnapshot) -> DesignSnapshot:
+    """Pin names and electrical types from the saved board file, which the IPC API leaves out. Read only. A pad gets them
+    only while its reference, number and net are the same in the open board; anything else stays as the API gave it,
+    also when the board was never saved or the file cannot be read (check_coverage then says what was skipped)."""
+    if snapshot.path is None:
+        return snapshot
+    try:
+        pins = pad_pins(read_board_file(snapshot.path)[1])
+    except (OSError, ValidationError, ValueError, TypeError, IndexError):   # missing, locked, not UTF-8 or malformed
+        return snapshot
+
+    def named(ref: str, pin: Pin) -> Pin:
+        net = plain_net(pin.net)   # "/AC{slash}L" from the API is "/AC/L" in a schematic netlist
+        name, kind = pins.get((ref, pin.number, net), (pin.name, pin.electrical_type))
+        return replace(pin, net=net, name=name, electrical_type=kind)
+    return replace(snapshot, components=tuple(
+        replace(comp, pins=tuple(named(comp.reference, pin) for pin in comp.pins)) for comp in snapshot.components))
 
 
 COPPER_UNREAD = "Could not read the board copper; high-speed and copper checks are skipped:"

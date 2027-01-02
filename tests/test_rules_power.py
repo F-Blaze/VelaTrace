@@ -31,7 +31,7 @@ def test_vcap_fires_for_each_spelling_when_net_has_a_neighbour_but_no_cap(name):
     probe = part("TP1", "TP", "TestPoint:TestPoint_Pad", ("1", "Net-(U1-X)"))
     hits = rules(design(ic, probe), "power.vcap_missing")
     assert [(f.rule, f.severity, f.refs, f.nets) for f in hits] == [
-        ("power.vcap_missing", Severity.WARNING, ("U1",), ("Net-(U1-X)",))]
+        ("power.vcap_missing", Severity.INFO, ("U1",), ("Net-(U1-X)",))]  # Info: a beta rule
 
 
 @pytest.mark.parametrize("name", ["VCAP_1", "VCAP2", "VREG_OUT", "REGOUT", "VDDCORE", "LDO_OUT"])

@@ -17,6 +17,16 @@ untested. No accuracy figures are published for this version.
   KiCad ([KiCad issue 26014](https://gitlab.com/kicad/code/kicad/-/issues/26014)).
 
 ### Changed
+- **Check design** on an open board now uses pin names and electrical types, as it already did for a schematic.
+  Many checks need them and were silent on an open board until now: floating inputs, unpowered pins, USB,
+  crystals and more. VelaTrace reads them from the saved board file, without changing it, and only for pads whose
+  reference, number and net still match the open board. If parts have none (board never saved, or never updated from
+  the schematic), one note says so and what to do. Expect more findings on a board you checked before.
+- `net.output_contention`, `power.rail_voltage_mismatch`, `power.vcap_missing` and `power.mounting_hole_rail` are
+  beta now: shown as Info notes and hidden with the other beta checks. `net.output_contention` counts only chips and
+  modules as drivers.
+- A resistor value of `103` is read as the marking for 10 kΩ, and a package size such as `0603` no longer as ohms. A
+  pin named for a voltage range, such as `VCC(2.7-5.5V)`, no longer counts as naming one voltage.
 - `decoupling.missing` is beta again: a later round on fresh boards did not confirm that it meets the
   80% bar. Its findings still show as Info notes, now tagged "beta", and **Setup → Hide beta checks**
   hides them. What the check reports has not changed.

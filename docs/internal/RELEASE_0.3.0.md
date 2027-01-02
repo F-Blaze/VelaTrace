@@ -40,6 +40,12 @@ disagree. The GitHub release must **not** be marked pre-release, and no pre-rele
 > did not happen again, also not in 12 runs on KiCad's own Python. The trigger is unknown. KiCad kept running and the
 > board was unchanged. If you see it, please open an issue.
 >
+> **Known limit:** on an open board, VelaTrace gets the pads from KiCad without their pin names and pin types. Checks
+> that need them stay silent there, for example the ones marked "Schematic only" in `docs/behavior-and-limits.md`. For
+> the full set of checks, check the saved schematic too: choose **Schematic file…** in the list left of
+> **Check design**, click **Check design** and pick your project's main `.kicad_sch` file. Save the schematic first. A
+> fix is planned for the next version.
+>
 > **Platform:** KiCad 10. Tested on one Apple silicon Mac (KiCad 10.0.9) [and on Windows: fill in after the Windows
 > test below, or say "earlier versions were tested on Windows"]. Intel Macs and Linux are untested.
 >
@@ -95,10 +101,27 @@ that 0.2.0 could not read then passed every step of the middle column.
 
 **Automated tests on the Mac:** 2,513 passed and 23 skipped with KiCad's own Python 3.9.13 (10 of the skipped
 need `shapely` 2.1.1, which has no version for 3.9; the plugin does not ship it); 2,524 passed and 12 skipped with
-Python 3.11. Run with the real KiCad 10.0.9: 34 passed, none skipped. A Python 3.9 job on GitHub is written but not
-added yet.
+Python 3.11. Run with the real KiCad 10.0.9: 34 passed, none skipped. GitHub now also runs the suite on macOS with
+Python 3.9 and on Windows.
 
-**Not tested:** 0.3.0 on Windows, Intel Macs (all packages exist for them, nothing was run), Linux, the Update button
+## Scripted test on Windows, 2027-01-01
+
+On GitHub's Windows Server 2025 machines with KiCad 10.0.9 and scratch settings
+([run](https://github.com/F-Blaze/VelaTrace/actions/runs/53208888644)). KiCad built the environment itself (Python
+3.11.18). A script drove the VelaTrace window against the open PCB Editor.
+
+| Board | Published 0.2.0 | This branch |
+|---|---|---|
+| Demo board | 23 parts read | 23 parts; 1 error, 4 savings, 1 note |
+| Demo board plus one reference point | Stops with the ReferencePoint message | Same findings. Route, KiCad DRC passed, approve (120 tracks, 6 vias); one Undo, a reject, and an Undo of the LCSC write each gave the original file back |
+| `pic_programmer` (KiCad's demo) | Stops with the ReferencePoint message | 57 parts, 3 notes |
+
+The saved boards were unchanged by Check design. The tests that need a real KiCad: 34 passed, none skipped.
+
+This does not replace the laptop test: no PCM zip, toolbar button, real mouse, update or heavy checks, and the machines
+have no graphics card, so KiCad drew in software.
+
+**Not tested:** 0.3.0 on a normal Windows PC (see the scripted test above), Intel Macs (all packages exist for them, nothing was run), Linux, the Update button
 against GitHub, Freerouting, AI features, a live partly routed board.
 
 ## Before tagging
@@ -179,12 +202,15 @@ This does not test the download from GitHub or the Update button itself. That is
 11. Type a reason, **Reject**. Expected: the preview is gone, and KiCad shows 0 tracks.
 12. **Route board** again, **Approve and apply copper**. Expected: tracks on the board, 0 unrouted.
 13. One **Ctrl+Z** in KiCad. Expected: 0 tracks, 0 vias again.
-14. Hover the page buttons: the tooltips say Ctrl, not Cmd. Close VelaTrace: no error message.
+14. **Audit** page: choose **Schematic file…** in the list left of **Check design**, click **Check design**, and pick
+    `velatrace-demo.kicad_sch` in the same copy. Expected, as on the Mac: "23 parts checked · saved file"; 1 error,
+    4 savings, 2 notes. The note that the board check does not show is "U1 has no decoupling capacitor on +5V".
+15. Hover the page buttons: the tooltips say Ctrl, not Cmd. Close VelaTrace: no error message.
 
 **E. `pic_programmer` copy**
 
-15. **Check design**, **Run heavy checks**. Expected: both finish.
-16. Close KiCad without saving. Report: Windows and KiCad version, steps passed, screenshots of anything unexpected.
+16. Choose **Open PCB** in the list again. **Check design**, **Run heavy checks**. Expected: both finish.
+17. Close KiCad without saving. Report: Windows and KiCad version, steps passed, screenshots of anything unexpected.
 
 ## Update from 0.2.0, right after publishing
 

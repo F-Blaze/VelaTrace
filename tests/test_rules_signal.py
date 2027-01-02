@@ -214,6 +214,16 @@ def test_two_push_pull_outputs_on_one_net_fire():
         (("U1", "U2"), ("Net-(U1-Y)",))]
 
 
+def test_only_chips_and_modules_count_as_drivers():
+    slots = [part(ref, "ISA", "Connector_PCBEdge:BUS_AT", ("28", "ALE", "ALE", "output")) for ref in ("J1", "J2")]
+    keys = [part(ref, "Key", "Button_Switch_Keyboard:SW", ("1", "COL1", "Col", "output")) for ref in ("SW1", "SW2")]
+    clocks = [part(ref, "50MHz", "Oscillator:SMD", ("3", "CLK", "OUT", "output")) for ref in ("X1", "X2")]
+    assert contention(*slots, *keys, *clocks) == []
+    assert contention(*slots, driver("U1", "ALE")) == []
+    module = part("U2", "ESP32-WROOM-32", "RF_Module:ESP32-WROOM-32", ("35", "TX", "TXD0", "output"))
+    assert contention(module, driver("U1", "TX")) == [(("U1", "U2"), ("TX",))]
+
+
 def test_output_against_inputs_is_quiet():
     assert contention(driver("U1", "SIG"), driver("U2", "SIG", "A", "input"), driver("U3", "SIG", "B", "input")) == []
 

@@ -259,6 +259,8 @@ def _pin_volts(comp: Component, pin: Pin) -> set[Decimal]:
     name = pin.name.strip().upper()
     if name.startswith("-") or "TOL" in name or set(re.split(r"[^A-Z0-9]+", name)) & ar._SIGNAL_TOKENS:
         return set()
+    if re.search(r"\d\s*[-_~]\s*\d+(?:\.\d+)?V", name):
+        return set()  # a range (VCC(2.7-5.5V)), or 1.8 V written as 1-8V
     if volts := _volts(name):
         return volts
     # VCC5 only counts when the part has no VCC1, VCC2 ... index pins.
