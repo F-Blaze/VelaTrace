@@ -68,9 +68,9 @@ _ANCHOR_REACH_MM = 0.5   # a custom pad's anchor may sit this far from the polyg
 _AREA_MARGIN_MM = 0.25   # a part pad's centre may sit this far outside the footprint pad's copper
 
 # number, x, y (mm, footprint frame), through-hole, optionally the pad's (width, height) in that frame
-Pad = tuple[str, float, float, bool | None] | tuple[str, float, float, bool | None, tuple[float, float] | None]
+Pad = "tuple[str, float, float, bool | None] | tuple[str, float, float, bool | None, tuple[float, float] | None]"
 # one physical pad: "A1/B12", x, y, THT, area, the copper rectangles (x, y, width, height) behind it
-Group = tuple[str, float, float, bool | None, float, tuple[tuple[float, float, float, float], ...]]
+Group = "tuple[str, float, float, bool | None, float, tuple[tuple[float, float, float, float], ...]]"
 
 
 def kicad_pads(comp: Component) -> list[Pad]:

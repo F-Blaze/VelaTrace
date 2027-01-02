@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -36,7 +37,7 @@ from .dsn import ExportTicket, accept_export, export_live
 from .errors import ExportUnavailable, RoutingCancelled, ValidationError
 from .findings import Finding, Severity
 from .flags import Bucket, Function, Verdict
-from .ipc import COPPER_TIMEOUT_MS, COPPER_UNREAD, KiCadReader
+from .ipc import COPPER_TIMEOUT_MS, COPPER_UNREAD, KiCadReader, with_pin_data
 from .jlc_catalog import best_parts_db
 from .kicad_cli import KiCadCli, sweep_stale_settings
 from .rules_copper import schematic_sync
@@ -716,6 +717,9 @@ def drc_verdict(stage, report):
 
 READY_STEP = "Pick a source, then Check design."
 EXPLAIN = "Explain with AI"
+CTRL = "Cmd" if sys.platform == "darwin" else "Ctrl"   # Qt itself maps "Ctrl" in a shortcut to Cmd
+OLD_CHECK = "The results below are from an earlier check and may be out of date."
+OLD_HEAVY = "The heavy results below are from an earlier run and may be out of date."
 
 
 class MainWindow(QMainWindow):
@@ -752,7 +756,7 @@ class MainWindow(QMainWindow):
         # The audit's own design read; self.snapshot belongs to routing.
         self.audit_snapshot: DesignSnapshot | None = None
         self.findings: list[Finding] = []
-        self._stale = False  # the newest check failed: the results on screen are an earlier one's
+        self._stale = ""  # why the newest check failed: the results on screen are an earlier one's
         self.heavy_findings: list[Finding] | None = None  # None until "Run heavy checks" has run
         self.worker = None
         self.executor = Worker(self)
@@ -814,7 +818,7 @@ class MainWindow(QMainWindow):
         self.mode_buttons = {}
         self.mode_switch = SegmentedSwitch()
         for mode, text, keys in ((Mode.AUDIT, "Audit", "Ctrl+1"), (Mode.ROUTING, "Route", "Ctrl+2")):
-            button = tip(self.mode_switch.add(text), f"{text} mode ({keys})")
+            button = tip(self.mode_switch.add(text), f"{text} mode ({keys.replace('Ctrl', CTRL)})")
             button.clicked.connect(lambda _=False, target=mode: self.switch_mode(target))
             QShortcut(QKeySequence(keys), self, activated=lambda target=button: self.mode_switch.press(target))
             self.mode_buttons[mode] = button
@@ -850,7 +854,7 @@ class MainWindow(QMainWindow):
         self.source = GlideSelect([("Open PCB", "live"), ("Schematic file…", ".kicad_sch"), ("Netlist file…", ".net")])
         self.source.setToolTip("Open PCB reads KiCad live. Files are read as saved; unsaved edits are not included.")
         source.addWidget(self.source, 1)
-        self.load_button = tip(QPushButton("Check design"), "Run the built-in checks on this computer (Ctrl+Enter)")
+        self.load_button = tip(QPushButton("Check design"), f"Run the built-in checks on this computer ({CTRL}+Enter)")
         self.load_button.setObjectName("primary")
         self.load_button.clicked.connect(self.load_design)
         source.addWidget(self.load_button)
@@ -1195,8 +1199,10 @@ class MainWindow(QMainWindow):
         if not path:
             return
         try:
+            shown = "" if self.stale_note.isHidden() else self.stale_note.text()
             save_report(path, render_report(self.audit_snapshot, list(self.findings), version=__version__,
                                                   heavy=self.heavy_findings,
+                                                  outdated=" ".join(note for note in (OLD_CHECK, OLD_HEAVY) if note in shown),
                                                   hidden_experimental=self.hidden_experimental))
         except OSError as exc:
             self.show_error(f"Could not save report: {exc}")
@@ -1558,7 +1564,7 @@ class MainWindow(QMainWindow):
         self.router_note.setText(note + (f" Using {in_use}." if note else ""))
         self.router_note.setVisible(bool(note))
         self.route_button.setProperty("tip", f"Reads the open board, checks it, exports the DSN and routes it with "
-                                      f"{in_use} (Ctrl+Enter). The preview is dashed on User.9; KiCad DRC follows; "
+                                      f"{in_use} ({CTRL}+Enter). The preview is dashed on User.9; KiCad DRC follows; "
                                       "copper is written only when you click Approve.")
         self.route_button.setToolTip(self.route_button.property("tip"))
 
@@ -1615,19 +1621,19 @@ class MainWindow(QMainWindow):
         if self.audit_snapshot is None:
             self.empty.say("Could not check the design", message, "error")
             return
-        self._stale = True
-        self.stale_note.setText(f"{message}\nThe results below are from an earlier check and may be out of date.")
+        self._stale = f"{message}\n{OLD_CHECK}"
+        self.stale_note.setText(self._stale)
         self.stale_note.show()
         self.show_findings_summary()
 
     def heavy_failed(self, message):
         """The light results still stand; only heavy results from an earlier run are old."""
         if self.heavy_findings is not None:
-            self.stale_note.setText(f"{message}\nThe heavy results below are from an earlier run and may be out of date.")
+            self.stale_note.setText("\n".join(filter(None, (self._stale, message, OLD_HEAVY))))
             self.stale_note.show()
 
     def results_current(self):
-        self._stale = False
+        self._stale = ""
         self.stale_note.hide()
         self.empty.say()
 
@@ -1647,7 +1653,7 @@ class MainWindow(QMainWindow):
             reader = safety = None
             if choice == 0:
                 reader = KiCadReader.connect()
-                snapshot = reader.read_board()  # light: no routed copper (see run_heavy_checks)
+                snapshot = with_pin_data(reader.read_board())  # light: no routed copper (see run_heavy_checks)
                 if snapshot.path:
                     safety = BoardSafety(reader.client.get_board(), snapshot.path, journal_dir=self.config_dir / "journals")
             elif choice == 1:
@@ -1802,8 +1808,8 @@ class MainWindow(QMainWindow):
                              providers=providers)
         def success(value):
             self.heavy_findings = value
-            if not self._stale:
-                self.stale_note.hide()
+            self.stale_note.setText(self._stale)
+            self.stale_note.setVisible(bool(self._stale))
             self.show_findings_summary()
             self.render_cards()
             if lookup is not None:
@@ -2303,8 +2309,11 @@ class MainWindow(QMainWindow):
                               timing + f" Preview only: {self.safety.preview_layer_name} graphics do not change copper.")
             good = session.stage == RoutingStage.PREVIEW and report.drc_violations == 0
             self.loader.finish(good)
+            open_pairs = tuple((a[1:], b[1:]) for a, b in (pair for pair in report.missing if len(pair) == 2))
+            if len(open_pairs) == report.unconnected_count:   # else KiCad gave no position for one: do not guess
+                self.canvas.missing = open_pairs
             self.canvas.set_state(drc_verdict(session.stage, report), "good" if good else "bad")
-            if self.worker is None:
+            if self.worker is None or self.status.text() == "Checking DRC…":   # another job writes its own line
                 self.status.setText("Ready for your decision." if good else "Approval is blocked.")
                 self.status.setToolTip("")
         self.refresh_actions()
@@ -2355,8 +2364,8 @@ class MainWindow(QMainWindow):
             self.canvas.clear()
             plan = self.routing.plan
             self.canvas.show_applied(plan)
-            self.canvas.set_state("Applied to your board despite DRC errors. Fix them before manufacturing." if drc_override
-                                  else "Applied to your board. Save in KiCad to keep it.", "bad" if drc_override else "good")
+            self.canvas.set_state("Applied despite DRC errors. Fix them before manufacturing." if drc_override
+                                  else "Applied. Save in KiCad to keep it. Undo is not shown here.", "bad" if drc_override else "good")
             override = (f" Applied despite {self.routing.report.drc_violations} DRC issue(s); the override is "
                         "recorded in the backup journal." if drc_override else "")
             self.note(f"Applied {plan.trace_count} copper track segments and {len(plan.vias)} vias "

@@ -1,4 +1,6 @@
 """Non-destructive candidate construction and independent official CLI validation."""
+from __future__ import annotations
+
 from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -8,7 +10,6 @@ import json
 import math
 from pathlib import Path
 import re
-import tempfile
 import threading
 import uuid
 
@@ -17,6 +18,7 @@ from .errors import CapabilityError, ValidationError
 from .routing import ValidationReport, plan_digest
 from .ses import RoutePlan, ViaSpec
 from .sexpr import QuotedAtom, children, one, parse, render
+from .temporary import TemporaryDirectory
 
 
 def read_board(path: Path):
@@ -406,7 +408,7 @@ class SafeCandidateValidator:
             with self._lock:
                 if key in self._baselines:
                     return self._baselines[key]
-        with tempfile.TemporaryDirectory(prefix="candidate-", dir=self.safety.directory, ignore_cleanup_errors=True) as folder:
+        with TemporaryDirectory(prefix="candidate-", dir=self.safety.directory) as folder:
             for name, data in files.items():
                 (Path(folder) / name).write_bytes(data)
             result = self.cli.drc(Path(folder) / board_name)
@@ -512,7 +514,8 @@ class SafeCandidateValidator:
             counts[(kind, severity)] += count
         reasons += [f"{kind.replace('_', ' ')} ({severity}): {count} hidden by this project's custom rules (.kicad_dru)"
                     for (kind, severity), count in sorted(counts.items())]
-        unconnected = max(candidate.unconnected for _, candidate in every)
+        fullest = max((candidate for _, candidate in every), key=lambda candidate: candidate.unconnected)
+        unconnected = fullest.unconnected
         # Connections open on the unrouted board (pours filled) are the routing job.
         total = max(max(baseline.unconnected for baseline, _ in every), unconnected)
         report = ValidationReport(plan_digest(plan), max(blocking for blocking, _ in judged) + sum(hidden.values()),
@@ -524,6 +527,6 @@ class SafeCandidateValidator:
                                   preexisting_warnings=max(carried for _, carried in judged),
                                   preexisting_errors=min(preexisting_errors(baseline, candidate)
                                                          for baseline, candidate in passes),
-                                  blocking_reasons=tuple(dict.fromkeys(reasons)))
+                                  blocking_reasons=tuple(dict.fromkeys(reasons)), missing=fullest.missing)
         self.evidence = (dsn.digest, plan_digest(plan), report, items, context, snapshot)
         return report

@@ -34,10 +34,10 @@ class ToolLookupTests(unittest.TestCase):
         self.project.mkdir()
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.project)  # VelaTrace started from inside an untrusted project.
-        # find_tool also looks beside the running Python; keep that folder empty here.
+        # find_tool also looks beside the running Python and in its KiCad.app; keep both empty here.
         interpreter = self.root / "interpreter" / "python"
         interpreter.parent.mkdir()
-        for name in ("_base_executable", "executable"):
+        for name in ("_base_executable", "executable", "base_prefix"):
             patcher = patch.object(sys, name, str(interpreter))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -79,6 +79,19 @@ class ToolLookupTests(unittest.TestCase):
             self.assertIsNone(find_tool("kicad-cli", forbidden=(self.project,)))
             with self.assertRaisesRegex(CapabilityError, "kicad-cli is missing"):
                 KiCadCli(forbidden=(self.project,))
+
+    def test_a_dock_start_finds_kicads_own_programs_inside_the_app(self):
+        """macOS: KiCad.app has kicad-cli in Contents/MacOS, its Python in Contents/Frameworks, and no PATH."""
+        contents = self.root / "KiCad.app" / "Contents"
+        real = plant(contents / "MacOS", "kicad-cli" + EXE)
+        # A venv of that Python: _base_executable is the venv's own there, base_prefix is KiCad's.
+        python = contents / "Frameworks" / "Python.framework" / "Versions" / "3.9"
+        with self.path("/usr/bin", "/bin"), patch.object(sys, "base_prefix", str(python)):
+            with patch.object(sys, "platform", "darwin"):
+                self.assertEqual(find_tool("kicad-cli"), real)
+                self.assertIsNone(find_tool("kicad-cli", forbidden=(real.parent,)))
+            with patch.object(sys, "platform", "linux"):
+                self.assertIsNone(find_tool("kicad-cli"))
 
     def test_relative_paths_are_refused(self):
         plant(self.project / "bin", "java" + EXE)

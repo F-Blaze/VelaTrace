@@ -220,6 +220,7 @@ def test_pin_voltage_contradicts_net_voltage_fires(pin, net):
     ("VDD", "+5V"), ("VCC", "+3V3"), ("VIN", "+12V"), ("VDDIO", "+1V8"),   # no explicit voltage in the pin name
     ("3V3", "VCC"), ("3V3", "VIN"), ("3V3", "VBAT"), ("3V3", "Net-(U1-3V3)"), ("3V3", "SIG"),  # none in the net name
     ("3V3", "5V_EN"), ("5V_TOL", "+3V3"), ("3V3_EN", "+5V"), ("3V3", "5V_TO_3V3"),
+    ("VCC(2.7-5.5V)", "+5V"), ("VDD_1-8V", "+1V8"), ("3_3V", "+3V3"),
     ("3V3", "-5V"), ("-3V3", "+3V3"), ("VDD1", "+3V3"), ("VDD2", "+5V"),
 ])
 def test_pin_voltage_matching_or_not_explicit_is_quiet(pin, net):

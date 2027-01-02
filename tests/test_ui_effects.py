@@ -47,6 +47,7 @@ class UiEffectsTests(unittest.TestCase):
         set_motion(True)
         self.assertEqual(ui_effects.motion_enabled(), ui_effects.system_motion())
 
+    @patch("velatrace.ui_effects.system_motion", lambda: True)  # Windows may have animations switched off
     def test_step_strip_snaps_without_motion_and_fades_with_it(self):
         strip = StepStrip()
         strip.show()

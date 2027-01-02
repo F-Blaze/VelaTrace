@@ -2,10 +2,11 @@
 import gc
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 try:
     from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QRectF, Qt
@@ -30,6 +31,9 @@ class UiStyleTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        allowed = patch("velatrace.ui_effects.system_motion", lambda: True)  # Windows may have animations switched off
+        allowed.start()
+        self.addCleanup(allowed.stop)
         set_motion(True)
         self.temp = tempfile.TemporaryDirectory()
         self.window = MainWindow(demo=True, config_dir=Path(self.temp.name))
@@ -81,7 +85,7 @@ class UiStyleTests(unittest.TestCase):
         switch.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right, Qt.KeyboardModifier.NoModifier))
         window.run_command.assert_called_with("/autoroute")
         self.assertEqual(switch.accessibleName(), "Mode")
-        self.assertIn("Ctrl+2", route.toolTip())
+        self.assertIn("Cmd+2" if sys.platform == "darwin" else "Ctrl+2", route.toolTip())
 
     def test_the_keyboard_switches_modes_without_a_slide(self):
         switch = SegmentedSwitch()

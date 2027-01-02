@@ -91,9 +91,10 @@ class KiCadCliTests(unittest.TestCase):
         self.assertFalse(Path(home).exists())   # removed afterwards
 
     def test_missing_cli_is_actionable(self):
-        # find_tool also looks beside the base Python, where a real KiCad may be installed.
+        # find_tool also looks beside the base Python and in its KiCad.app, where a real KiCad may be installed.
         with tempfile.TemporaryDirectory() as empty, patch.dict(os.environ, {"PATH": ""}), \
-                patch.object(sys, "_base_executable", str(Path(empty) / "python"), create=True):
+                patch.object(sys, "_base_executable", str(Path(empty) / "python"), create=True), \
+                patch.object(sys, "base_prefix", empty):
             with self.assertRaisesRegex(CapabilityError, "Install KiCad 9"):
                 KiCadCli()
 
@@ -104,7 +105,8 @@ class KiCadCliTests(unittest.TestCase):
             tool.write_text("")
             tool.chmod(0o755)
             with patch.dict(os.environ, {"PATH": ""}), \
-                    patch.object(sys, "_base_executable", str(tool.with_name("python.exe")), create=True):
+                    patch.object(sys, "_base_executable", str(tool.with_name("python.exe")), create=True), \
+                    patch.object(sys, "base_prefix", directory):
                 self.assertEqual(find_tool("kicad-cli"), tool)
                 self.assertIsNone(find_tool("kicad-cli", forbidden=[directory]))
 
@@ -168,7 +170,7 @@ class KiCadCliTests(unittest.TestCase):
         cli = object.__new__(KiCadCli)
         cli._exportable, cli._export_lock = set(), threading.Lock()
         with tempfile.TemporaryDirectory() as directory:
-            board = Path(directory) / "board.kicad_pcb"
+            board = Path(directory).resolve() / "board.kicad_pcb"  # drc() resolves it too
             board.write_text("fixture")
             calls = []
             def run(args, cwd, allowed_exit_codes, config_home):

@@ -3,6 +3,7 @@ import gc
 import json
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import sys
 import tempfile
 import threading
 import time
@@ -282,6 +283,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(session.stage, RoutingStage.APPROVED)
         self.assertIsNone(self.window.canvas.plan)
         self.assertTrue(self.window.canvas.applied)  # the copper stays in view, now solid
+        # An Undo in KiCad does not reach this window, so the line must stay true after one.
+        self.assertEqual(self.window.canvas.state[0], "Applied. Save in KiCad to keep it. Undo is not shown here.")
         self.assertEqual(self.window.step_strip.step, 5)
         self.assertFalse(self.window.preview_shown)
         self.assertFalse(self.window.approve_button.isEnabled())
@@ -514,6 +517,31 @@ class UiTests(unittest.TestCase):
         summary = self.window.route_summary.text()
         self.assertIn("Approval blocked: clearance (error): 2", summary)
         self.assertIn("Approve anyway", summary)
+
+    def test_a_drc_answer_that_beats_the_end_of_the_job_still_ends_checking_drc(self):
+        *_, release = self.start_route()
+        self.window.worker = self.window.executor   # as if the routing job's end was not handled yet
+        release.set()
+        deadline = time.monotonic() + 5
+        while self.window._drc_pending and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(.005)
+        self.window.work_finished()
+        self.assertEqual(self.window.status.text(), "Ready for your decision.")
+
+    def test_the_connections_kicad_finds_open_are_drawn(self):
+        from velatrace.routing import ValidationReport, plan_digest
+        rows = [((("Pad 1 [N] of R1", 1.0, 2.0), ("Track [N] on F.Cu", 5.0, 6.0)),), ((("Pad 1 [N] of R1", 1.0, 2.0),),)]
+        for missing, drawn in zip(rows, (((((1.0, 2.0), (5.0, 6.0)),)), None)):   # no position: do not guess
+            def partial(dsn, plan, constraints):
+                return ValidationReport(plan_digest(plan), 0, 1, board_digest=dsn.ticket.board_digest, missing=missing)
+            *_, release = self.start_route(partial)
+            self.assertIsNone(self.window.canvas.missing)
+            release.set()
+            self.wait_drc()
+            self.assertIn("Incomplete: 1 connection missing", self.window.canvas.state[0])
+            self.assertEqual(self.window.canvas.missing, drawn)
+            self.window.preview_shown = False
 
     def test_approve_anyway_is_never_offered_for_shortfall(self):
         from velatrace.routing import RoutingStage
@@ -1055,6 +1083,39 @@ class SetupUsabilityTests(unittest.TestCase):
         self.assertTrue(window.stale_note.isHidden())
         self.assertEqual(window.totals.text(), summary)
 
+    def fail_check_then_heavy(self, window):
+        from velatrace import ui
+        self.open_board_audit(window)
+        window.heavy_findings = []
+        for action, reason in ((window.load_design, "KiCad is closed"), (window.run_heavy_checks, "Copper unread")):
+            with patch.object(ui.KiCadReader, "connect", side_effect=ui.ValidationError(reason)):
+                action()
+                self.settle(window)
+
+    def test_a_failed_heavy_check_keeps_the_note_of_a_failed_check(self):
+        window = self.launch()
+        self.fail_check_then_heavy(window)
+        for part in ("KiCad is closed", "earlier check", "Copper unread", "earlier run"):
+            self.assertIn(part, window.stale_note.text())
+        window.heavy_failed("Again")
+        self.assertNotIn("Copper unread", window.stale_note.text())
+        self.assertIn("KiCad is closed", window.stale_note.text())
+
+    def test_a_report_saved_after_a_failed_check_says_its_results_are_old(self):
+        window = self.launch()
+        target = Path(self.config) / "report.html"
+        def saved():
+            with patch("velatrace.ui.QFileDialog.getSaveFileName", return_value=(str(target), "")):
+                window.export_report()
+            return target.read_text(encoding="utf-8")
+        self.fail_check_then_heavy(window)
+        report = saved()
+        self.assertIn("results below are from an earlier check", report)
+        self.assertIn("heavy results below are from an earlier run", report)
+        self.assertNotIn("KiCad is closed", report)  # reasons can name folders; the report is made to be shared
+        self.open_board_audit(window)
+        self.assertNotIn("out of date", saved())
+
     def test_the_map_marks_findings_of_an_open_board_and_opens_them(self):
         from velatrace import ui
         from velatrace.findings import Finding, Severity
@@ -1341,7 +1402,7 @@ class SetupUsabilityTests(unittest.TestCase):
         if window.frameGeometry().width() <= screen.width():
             self.assertLessEqual(window.frameGeometry().right(), screen.right())
         self.assertGreaterEqual(window.frameGeometry().left(), screen.left())
-        self.assertIn("Ctrl+Enter", window.load_button.toolTip())
+        self.assertIn("Cmd+Enter" if sys.platform == "darwin" else "Ctrl+Enter", window.load_button.toolTip())
 
 
 if __name__ == "__main__":

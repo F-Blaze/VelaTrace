@@ -1,4 +1,7 @@
+import sys
 import unittest
+
+import pytest
 
 from velatrace.errors import ValidationError
 from velatrace.reference_planes import ReferenceRequirement, geometry_library, reference_regions
@@ -6,6 +9,7 @@ from velatrace.reference_routing import _merge_convex_neighbors, compile_referen
 from velatrace.sexpr import children, one, parse
 
 
+pytestmark = pytest.mark.skipif(sys.version_info < (3, 10), reason="Shapely 2.1.1 needs Python 3.10")
 REQ = ReferenceRequirement('SIG', 'F.Cu', 'In1.Cu', 'GND')
 DSN = '''(pcb reference (unit mm) (structure
  (layer F.Cu (type signal)) (layer In1.Cu (type signal))

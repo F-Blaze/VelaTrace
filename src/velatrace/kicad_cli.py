@@ -1,4 +1,6 @@
 """Official CLI fallbacks. Only temporary reports/netlists are written here."""
+from __future__ import annotations
+
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -17,6 +19,7 @@ from .errors import CapabilityError, ExportUnavailable, RoutingCancelled, Valida
 from .models import DesignSnapshot
 from .netlist import read_xml_netlist
 from .sexpr import QuotedAtom, parse, render
+from .temporary import TemporaryDirectory
 
 
 def local_tool_environment() -> dict[str, str]:
@@ -34,7 +37,7 @@ def find_tool(tool: str | Path, *, forbidden=()) -> Path | None:
 
     A bare name is searched in the absolute PATH folders, then next to the Python that
     started this one (KiCad's bundled python.exe sits beside kicad-cli.exe and the plugin
-    venv inherits it): never in the working directory (where shutil.which and Windows itself look first) and never in a
+    venv inherits it; in macOS's KiCad.app it is in Contents/MacOS): never in the working directory (where shutil.which and Windows itself look first) and never in a
     `forbidden` folder (the project being opened), so a downloaded project cannot
     supply the program. For the same reason a configured path must be absolute.
     On Windows a bare name means the native .exe; callers refuse scripts."""
@@ -47,6 +50,8 @@ def find_tool(tool: str | Path, *, forbidden=()) -> Path | None:
         banned = {Path(folder).resolve() for folder in (Path.cwd(), *forbidden)}
         folders = [*os.environ.get("PATH", "").split(os.pathsep),
                    os.path.dirname(getattr(sys, "_base_executable", None) or sys.executable)]
+        if sys.platform == "darwin":   # KiCad.app/Contents/Frameworks/Python.framework/... -> Contents/MacOS
+            folders += [folder.parent / "MacOS" for folder in Path(sys.base_prefix).parents if folder.name == "Frameworks"]
         candidates = [Path(folder) / text for folder in folders if folder and Path(folder).is_absolute()]
     for candidate in candidates:
         try:
@@ -268,7 +273,7 @@ class KiCadCli:
         # kicad-cli re-saves kicad_common.json when it exits; printing the version needs no settings, so it gets
         # an empty private folder and never rewrites the user's own (it set their working_dir before).
         try:
-            with tempfile.TemporaryDirectory(prefix="velatrace-version-", ignore_cleanup_errors=True) as private:
+            with TemporaryDirectory(prefix="velatrace-version-") as private:
                 environment = self._environment()
                 environment["KICAD_CONFIG_HOME"] = private
                 result = subprocess.run([str(self.executable), "version"], shell=False, cwd=private,
@@ -317,7 +322,7 @@ class KiCadCli:
         schematic = Path(schematic).resolve(strict=True)
         if schematic.suffix.lower() != ".kicad_sch":
             raise ValidationError("Select a KiCad schematic file.")
-        with tempfile.TemporaryDirectory(prefix="velatrace-netlist-", ignore_cleanup_errors=True) as directory:
+        with TemporaryDirectory(prefix="velatrace-netlist-") as directory:
             output = Path(directory) / "netlist.xml"
             # Private settings: kicad-cli rewrites kicad_common.json (working_dir) on exit,
             # and the user's own settings folder must only ever be read.
@@ -403,7 +408,7 @@ class KiCadCli:
                     "KiCad 9 cannot refill zones through the CLI; zone-bearing candidate DRC is unavailable.")
             arguments.append("--refill-zones")
         home = self._drc_config_home(footprint_libraries(board_text))
-        with tempfile.TemporaryDirectory(prefix="velatrace-drc-", ignore_cleanup_errors=True) as directory:
+        with TemporaryDirectory(prefix="velatrace-drc-") as directory:
             output = Path(directory) / "drc.json"
             arguments += ["--output", str(output)]
             status = self._run([*arguments, *parity, str(candidate)], candidate.parent, (0, 5), home)
@@ -457,7 +462,7 @@ class KiCadCli:
         )).encode()).hexdigest()
 
         parity = []
-        with tempfile.TemporaryDirectory(prefix="velatrace-zone-refill-", ignore_cleanup_errors=True) as folder:
+        with TemporaryDirectory(prefix="velatrace-zone-refill-") as folder:
             folder = Path(folder)
             staged = folder / candidate.name
             staged.write_bytes(source_bytes)

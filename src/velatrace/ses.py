@@ -3,6 +3,8 @@
 SES coordinates use the Specctra Y-up convention. Convert to KiCad Y-down only
 in the board adapter. A syntactically valid plan does not imply DRC or completion.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_FLOOR
 import math

@@ -59,13 +59,16 @@ def _finding(item: Finding) -> str:
 
 def render_report(snapshot: DesignSnapshot, findings: list[Finding], *, project_name: str = "",
                   generated_at: datetime | None = None, version: str = "",
-                  heavy: list[Finding] | None = None, hidden_experimental: int = 0) -> str:
+                  heavy: list[Finding] | None = None, hidden_experimental: int = 0,
+                  outdated: str = "") -> str:
     when = (generated_at or datetime.now()).strftime("%Y-%m-%d %H:%M")
     name = project_name or (snapshot.path.stem if snapshot.path else "") or "Untitled design"
     meta = [when, f"{len(snapshot.components)} parts"] + ([f"VelaTrace {version}"] if version else [])
     body = [f"<h1>{_esc(name)} — audit report</h1>",
             f'<div class="meta">{" · ".join(_esc(m) for m in meta)}</div>',
             f'<div class="summary">{_esc(summarize(findings + (heavy or [])))}</div>']
+    if outdated:
+        body.insert(2, f'<div class="f warning"><div class="t">{_esc(outdated)}</div></div>')
     for title, rows in (("Light checks", findings), ("Heavy checks", heavy)):
         if rows is None:
             continue

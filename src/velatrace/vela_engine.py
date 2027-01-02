@@ -12,6 +12,8 @@ every result must still pass KiCad DRC, which stays the only judge.
 ponytail: pure-Python search loop, roughly 1e5 expansions/s. Move the inner loop
 to a compiled kernel if boards beyond a few hundred nets matter.
 """
+from __future__ import annotations
+
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -26,6 +28,7 @@ import numpy as np
 from .candidate import CopperItem
 from .errors import RoutingCancelled
 from .stackup import homogeneous_delay_ps
+from .temporary import TemporaryDirectory
 from .vela_board import Board, Pad, _rot
 from .vela_electrical import differential_pairs, layer_models
 
@@ -2578,12 +2581,11 @@ def kicad_check(router, cli, board_name, context=(), rounds=2):
     copied next to the candidate. Returns (DrcResult, board text) of the copper kept.
     """
     import shutil
-    import tempfile
     from pathlib import Path
 
     from .candidate import candidate_text
     best = None
-    with tempfile.TemporaryDirectory(prefix="vela-kicad-check-", ignore_cleanup_errors=True) as folder:
+    with TemporaryDirectory(prefix="vela-kicad-check-") as folder:
         path = Path(folder) / board_name
         for source in map(Path, context):
             if source.is_file():

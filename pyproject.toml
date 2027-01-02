@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "velatrace"
-version = "0.2.0"
+version = "0.3.0"
 description = "Connectivity-aware component audits and guarded routing for KiCad"
-requires-python = ">=3.11"
+requires-python = ">=3.9"
 license = "MIT"
-dependencies = ["kicad-python==0.8.0", "PySide6-Essentials==6.10.2", "numpy==2.3.5"]
+dependencies = ["kicad-python==0.9.3", "PySide6-Essentials==6.10.2", "numpy==2.3.5; python_version >= '3.11'", "numpy==2.0.2; python_version < '3.11'"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1", "shapely==2.1.1", "numpy>=1.26,<3"]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1", "shapely==2.1.1; python_version >= '3.10'", "numpy>=1.26,<3"]
 routing-research = ["shapely==2.1.1", "numpy>=1.26,<3"]
 tokenizer = ["transformers>=4.50,<6", "jinja2>=3.1,<4"]
 
@@ -29,9 +29,10 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py39"
 line-length = 100
 
 [tool.ruff.lint]
 # Correctness checks without imposing unrelated repository-wide style churn.
-select = ["E9", "F63", "F7", "F82"]
+# FA102: "X | None" in an annotation stops Python 3.9 (KiCad's own on macOS) without the __future__ import.
+select = ["E9", "F63", "F7", "F82", "FA102"]

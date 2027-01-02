@@ -111,10 +111,11 @@ class RefilledCandidateTests(unittest.TestCase):
         self.assertIsNone(validator.evidence)  # Research results cannot authorize a board write.
 
     def test_nonzero_fresh_drc_remains_blocking(self):
-        validator, _ = self.validator(candidate_drc=DrcResult(1, 1, 0))
+        open_pair = ((("Pad 1", 1.0, 2.0), ("Pad 2", 3.0, 4.0)),)
+        validator, _ = self.validator(candidate_drc=DrcResult(1, 1, 0, missing=open_pair))
         report = validator.validate(self.dsn, self.plan, ())
         self.assertEqual(report.drc_violations, 1)
-        self.assertEqual(report.unconnected_count, 1)
+        self.assertEqual((report.unconnected_count, report.missing), (1, open_pair))
         self.assertTrue(report.blocking_reasons)
 
     def test_stale_source_or_context_invalidates_and_clears_result(self):

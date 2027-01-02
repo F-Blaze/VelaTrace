@@ -4,6 +4,8 @@ Problems refuse routing (it would fail later anyway, after a long wait); notes o
 warn. Numeric-only net, reference, image or padstack names were tested and route
 fine in Freerouting 2.1.0, so they are not checked.
 """
+from __future__ import annotations
+
 from collections import Counter
 import math
 from pathlib import Path

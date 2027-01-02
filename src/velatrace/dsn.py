@@ -3,6 +3,8 @@
 Basic checks are necessary, not sufficient: candidate DRC against the real board
 is required before approval because DSN pad geometry may differ from the board.
 """
+from __future__ import annotations
+
 from collections import Counter
 from dataclasses import dataclass, field
 import hashlib

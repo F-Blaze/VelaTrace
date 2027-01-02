@@ -1,14 +1,17 @@
 """Copper snapshot readers, the high-speed net finder and the per-net delay helper."""
+from dataclasses import replace
 import math
 from pathlib import Path
 import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from velatrace.copper import (FilledZone, NetClassInfo, find_high_speed, interface_guess, net_routing,
                               parse_copper, read_copper_file, read_copper_ipc)
-from velatrace.ipc import KiCadReader
+from velatrace.ipc import KiCadReader, with_pin_data
+from velatrace.models import Component, DesignSnapshot, Pin
 from velatrace.stackup import homogeneous_delay_ps
 from velatrace.vela_electrical import FR4_EPSILON_R
 
@@ -209,3 +212,31 @@ class PinNameTests(unittest.TestCase):
         client = SimpleNamespace(get_version=lambda: SimpleNamespace(major=10, minor=0, patch=6), get_board=lambda: board)
         self.assertEqual(KiCadReader(client).read_board(copper=True).components[0].pins[0].name, "D+")
         self.assertEqual(KiCadReader(client).read_board().components[0].pins[0].name, "")
+
+    def test_light_check_takes_names_and_types_from_the_saved_file_where_the_pad_still_matches(self):
+        board = ('(kicad_pcb (net 1 "/A{slash}B") (net 2 "/OLD") (footprint "L:X" (property "Reference" "Ü1")'
+                 ' (pad "1" smd rect (net 1 "/A{slash}B") (pinfunction "IN_1") (pintype "input+no_connect"))'
+                 ' (pad "2" smd rect (net 2 "/OLD") (pinfunction "OUT_2") (pintype "output"))))')
+        pins = (Pin("1", "/A{slash}B"), Pin("2", "/NEW"), Pin("3", "/OLD"))
+        def data(snapshot):
+            return [(pin.net, pin.name, pin.electrical_type) for pin in with_pin_data(snapshot).components[0].pins]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "größe 板.kicad_pcb"
+            snapshot = DesignSnapshot((Component("Ü1", "X", "L:X", pins),), "ipc-pcb", path)
+            self.assertEqual(with_pin_data(snapshot), snapshot)                                 # file is gone
+            self.assertEqual(with_pin_data(replace(snapshot, path=None)), replace(snapshot, path=None))   # never saved
+            for content in (b"\xff\xfe", b"(kicad_pcb", b"(other)", b"", b'(kicad_pcb (net (1) "X"))'):
+                path.write_bytes(content)
+                self.assertEqual(with_pin_data(snapshot), snapshot, content)
+            path.write_text(board, encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=PermissionError("locked")):   # Windows, another program
+                self.assertEqual(with_pin_data(snapshot), snapshot)
+            before = path.read_bytes(), path.stat().st_mtime_ns
+            # "/NEW" was "/OLD" when the board was saved, and pad 3 is new: both stay without data.
+            self.assertEqual(data(snapshot), [("/A/B", "IN", "input+no_connect"), ("/NEW", "", ""), ("/OLD", "", "")])
+            self.assertTrue(with_pin_data(snapshot).components[0].pins[0].no_connect)
+            self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+            path.write_text(board.replace("IN_1", "IO_1").replace("OUT_2", "GND"), encoding="utf-8")
+            self.assertEqual(data(snapshot)[0][1], "IO_1")                                       # an older file: the real name
+            path.write_text(board.replace("pinfunction", "x").replace("pintype", "y"), encoding="utf-8")   # no pin data
+            self.assertEqual(data(snapshot), [("/A/B", "", ""), ("/NEW", "", ""), ("/OLD", "", "")])

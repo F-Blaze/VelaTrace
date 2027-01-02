@@ -2,7 +2,9 @@
 from types import SimpleNamespace
 import unittest
 
-from kipy.board_types import BoardSegment, BoardText, Net, Track, Via
+from google.protobuf.any_pb2 import Any
+from kipy.board_types import BoardSegment, BoardText, Field, FootprintInstance, Net, Track, Via
+from kipy.proto.board.board_types_pb2 import FootprintInstance as FootprintProto, Pad as PadProto
 from kipy.proto.board.board_types_pb2 import Net as NetProto
 from kipy.proto.board.board_types_pb2 import VT_THROUGH
 from kipy.proto.board.board_types_pb2 import BL_F_Cu, BL_B_Cu, BL_User_9
@@ -10,6 +12,7 @@ from kipy.proto.common.types.enums_pb2 import SLS_DASH
 
 from velatrace.candidate import CopperItem
 from velatrace.errors import ValidationError
+from velatrace.ipc import KiCadReader
 from velatrace.ses import RoutePlan, Track as PlannedTrack, Via as PlannedVia, ViaSpec
 from velatrace.write_safety import ItemFactory
 
@@ -62,6 +65,26 @@ class SdkItemTests(unittest.TestCase):
             ItemFactory.annotations([('x' * 501, 1, 2)], BL_User_9)
         with self.assertRaises(ValidationError):
             ItemFactory.copper([CopperItem('id', 'segment', 'MISSING', 'F.Cu', (0, 0), (1, 1), .25)], self.board)
+
+    def test_footprint_with_a_reference_point_is_read_and_keeps_the_point_when_edited(self):
+        # KiCad 10.0.7 and newer send these points; kicad-python 0.8.0 could not unpack them.
+        point = 'type.googleapis.com/kiapi.board.types.ReferencePoint'
+        proto = FootprintProto()
+        proto.reference_field.text.text.text = 'U1'
+        pad = Any()
+        pad.Pack(PadProto(number='1'))
+        proto.definition.items.extend([pad, Any(type_url=point)])
+        board = SimpleNamespace(get_footprints=lambda: [FootprintInstance(proto)], name='', document=None,
+                                get_enabled_layers=lambda: [])
+        kicad = SimpleNamespace(get_version=lambda: SimpleNamespace(major=10, minor=0, patch=9),
+                                get_board=lambda: board)
+        part, = KiCadReader(kicad).read_board().components
+        self.assertEqual((part.reference, len(part.pins)), ('U1', 1))
+        footprint, = board.get_footprints()
+        lcsc = Field()
+        lcsc.name = 'LCSC'
+        footprint.definition.add_item(lcsc)
+        self.assertIn(point, [item.type_url for item in footprint.proto.definition.items])
 
 
 if __name__ == '__main__':

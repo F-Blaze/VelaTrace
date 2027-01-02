@@ -14,7 +14,7 @@ Verified 2026-09-20 against official documentation and installed PyPI kicad-pyth
 
 ## Version policy
 
-Pin `kicad-python==0.8.0` (PyPI released 2026-08-30, MIT). It was generated against KiCad 10.0.6, but its `check_version()` accepts older servers. VelaTrace's baseline reader uses KiCad 9 board APIs and rejects versions below 9. Newer features must be checked by server version and actual response, never merely by `hasattr` on the newer client. KiCad 11 support is not certified by this source review. PyPI wheel SHA256 should be locked during release dependency hardening; this development pin alone is not supply-chain attestation.
+Pin `kicad-python==0.9.3` (PyPI released 2026-12-01, MIT). It was generated against KiCad 10.0.8, but its `check_version()` accepts older servers. The earlier pin, 0.8.0, cannot read the reference points that KiCad 10.0.7 and newer send with a footprint. VelaTrace's baseline reader uses KiCad 9 board APIs and rejects versions below 9. Newer features must be checked by server version and actual response, never merely by `hasattr` on the newer client. KiCad 11 support is not certified by this source review. PyPI wheel SHA256 should be locked during release dependency hardening; this development pin alone is not supply-chain attestation.
 
 ## Primary sources
 

@@ -4,7 +4,7 @@ VelaTrace is maintained by F-Blaze without a support or response-time guarantee.
 
 ## Local development
 
-Use Python 3.11+ and a virtual environment. From the repository root:
+Use Python 3.11+ and a virtual environment. The code must also run on Python 3.9, which is KiCad's own on macOS: ruff checks the annotations, and the test suite runs on 3.9 too. From the repository root:
 
 ```sh
 python -m pip install -e '.[dev]'

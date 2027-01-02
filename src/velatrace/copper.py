@@ -13,6 +13,8 @@ Public interface (rules should use only these):
 
 Everything here is an estimate from names and geometry, not signal-integrity sign-off.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 import json
@@ -29,13 +31,16 @@ from .stackup import homogeneous_delay_ps
 from .vela_board import _GRAPHICS, _first, _outline, _rot
 from .vela_board import _net_name as _raw_net_name
 
-# KiCad escapes these characters in board-file net names; netlists and the IPC API use the plain text.
+# KiCad escapes these characters in net names of the board file and the IPC API; netlists use the plain text.
 _KICAD_ESCAPES = {"{slash}": "/", "{backslash}": "\\", "{colon}": ":", "{lt}": "<", "{gt}": ">",
                   "{dblquote}": '"', "{quote}": "'", "{brace}": "{"}
 
 
 def _net_name(node, codes) -> str:
-    name = _raw_net_name(node, codes)
+    return plain_net(_raw_net_name(node, codes))
+
+
+def plain_net(name: str) -> str:
     if "{" in name:
         for escaped, plain in _KICAD_ESCAPES.items():
             name = name.replace(escaped, plain)
@@ -123,6 +128,26 @@ class BoardCopper:
 
 
 # ---------------------------------------------------------------- reading
+
+def pad_pins(root) -> dict[tuple[str, str, str], tuple[str, str]]:
+    """(reference, pad number, net) -> (pin name, electrical type) as KiCad saved them on the pads of a board when it
+    was last updated from the schematic. The type carries the no-connect flag ("input+no_connect")."""
+    codes = {row[1]: str(row[2]) for row in children(root, "net") if len(row) == 3}
+    pins = {}
+    for fp in children(root, "footprint"):
+        # A property (KiCad 8+), or an fp_text before that.
+        ref = next((str(p[2]) for p in children(fp, "property") if len(p) > 2 and p[1] == "Reference"), "") or \
+            next((str(t[2]) for t in children(fp, "fp_text") if len(t) > 2 and t[1] == "reference"), "")
+        for node in children(fp, "pad"):
+            name, kind = (str(item[1]) if (item := _first(node, field)) and len(item) > 1 else ""
+                          for field in ("pinfunction", "pintype"))
+            if ref and len(node) > 1 and (name or kind):
+                pins[ref, str(node[1]), _net_name(node, codes)] = name, kind
+    # KiCad 10 writes "<name>_<pad number>": stripped only when every name in the file has it (as in netlist.py).
+    if all(name.endswith("_" + number) for (_, number, _), (name, _) in pins.items() if name):
+        pins = {key: (name[:-len(key[1]) - 1], kind) for key, (name, kind) in pins.items()}
+    return pins
+
 
 def _shoelace(points) -> float:
     return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(points, points[1:] + points[:1]))) / 2

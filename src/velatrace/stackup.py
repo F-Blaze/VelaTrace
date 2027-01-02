@@ -12,6 +12,8 @@ https://qucs.sourceforge.net/tech/node75.html
 The formula below is independently expressed from the published equations.
 It is an idealized estimator, not a field solver or signal-integrity approval.
 """
+from __future__ import annotations
+
 from dataclasses import asdict, dataclass
 from decimal import Decimal, DecimalException, localcontext
 import hashlib
