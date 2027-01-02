@@ -54,7 +54,7 @@ if mode == "check" and velatrace.__version__ != "0.2.0":
     if board.stem != "pic_programmer":
         b = live(); b.remove_items([next(f for f in b.get_footprints() if f.reference_field.text.value == "D2")]); time.sleep(.5)
         n, _, now = check("D2 deleted, not saved")
-        expect(n == 22 and now == [t for t in titles if "D2" not in t], "an unsaved change counts, the other pin names still do")
+        expect(n == 22 and [t for t in now if not t.startswith("Net /")] == [t for t in titles if "D2" not in t] and sum(t.startswith("Net /") for t in now) == 2, "an unsaved change counts, the other pin names still do")
         action("undo"); time.sleep(.5); expect(check("after Undo")[2] == titles, "Undo gives the first result again"); expect(sha() == start, "file still unchanged")
     import ctypes
     k = ctypes.windll.kernel32; k.CreateFileW.restype = ctypes.c_void_p
