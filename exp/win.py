@@ -1,8 +1,9 @@
 """Throwaway: start the real PCB Editor on a GitHub Windows runner and drive VelaTrace against it."""
-import glob, io, json, os, shutil, subprocess, sys, tarfile, time
+import glob, io, json, os, shutil, subprocess, sys, tarfile, time, zipfile
 from pathlib import Path
 KICAD = Path(r"C:\Program Files\KiCad\10.0"); W = Path(os.environ["RUNNER_TEMP"]) / "vt"; REPO = Path.cwd()
 POINT = '\t\t(point\n\t\t\t(at 0 0)\n\t\t\t(size 1.27)\n\t\t\t(layer "F.Fab")\n\t\t\t(uuid "003f6866-2363-4c7b-88fe-69f24d38ff01")\n\t\t)\n'
+UNI = "gr\u00f6\u00dfe \u677f"   # a folder name outside the system code page
 def say(*a): print(f"[{time.strftime('%T')}]", *a, flush=True)
 def shot(name):
     subprocess.run(["powershell", "-NoProfile", "-Command", "Add-Type -A System.Windows.Forms,System.Drawing;$b=[Windows.Forms.SystemInformation]::VirtualScreen;"
@@ -14,6 +15,7 @@ def boards(root):
     p = root / "demo point/velatrace-demo.kicad_pcb"; s = p.read_bytes().decode().replace("\r\n", "\n")
     at = s.index('(property "Reference" "U3"'); end = s.index('\t\t(pad "', at)   # where KiCad itself writes it: before U3's pads
     p.write_bytes((s[:end] + POINT + s[end:]).encode())
+    shutil.copytree(demo, root / UNI)
     pic = glob.glob(str(KICAD / "share/kicad/demos/pic_programmer")); say("pic_programmer demo:", pic)
     if pic: shutil.copytree(pic[0], root / "pic")
 def profile(root):
@@ -27,12 +29,17 @@ def main(tag, runs):
     root = W / tag; root.mkdir(parents=True); boards(root); profile(root)
     env = {**os.environ, "KICAD_CONFIG_HOME": str(root / "config"), "KICAD_DOCUMENTS_HOME": str(root / "docs"), "KICAD_CACHE_HOME": str(root / "cache"), "WXTRACE": "KICAD_API", "PYTHONIOENCODING": "utf-8"}
     plugin = root / "docs/KiCad/10.0/plugins/VelaTrace"; plugin.mkdir(parents=True)
-    tarfile.open(fileobj=io.BytesIO(subprocess.run(["git", "archive", tag], check=True, capture_output=True).stdout)).extractall(plugin)
+    if tag == "HEAD":   # the real package, as Install from File unpacks it
+        subprocess.run([sys.executable, "scripts/build_pcm_zip.py", "--tag", "v0.3.0", "--pcm-version", "0.3.0", "--out", str(W / "dist")], check=True)
+        with zipfile.ZipFile(W / "dist/VelaTrace-v0.3.0-pcm.zip") as z: z.extractall(root / "zip")
+        shutil.copytree(root / "zip/plugins", plugin, dirs_exist_ok=True)
+    else: tarfile.open(fileobj=io.BytesIO(subprocess.run(["git", "archive", tag], check=True, capture_output=True).stdout)).extractall(plugin)
     failed = False
     for folder, mode in runs:
+        folder = UNI if folder == 'uni' else folder
         board = next((root / folder).glob("*.kicad_pcb"), None) if (root / folder).is_dir() else None
         if board is None: say("no board", folder); failed = True; continue
-        say("=====", tag, folder, mode); log = open(W / f"{tag.replace('/', '_')}-{folder}.log".replace(" ", "_"), "w")
+        say("=====", tag, folder, mode); log = open(W / f"{tag.replace('/', '_')}-{folder}.log".replace(" ", "_").replace(UNI.replace(" ", "_"), "uni"), "w", encoding="utf-8")
         editor = subprocess.Popen([str(KICAD / "bin/pcbnew.exe"), str(board)], env=env, stdout=log, stderr=log)
         python = None; begin = time.time(); next_shot = begin + 20; end = begin + 300
         while time.time() < end:   # KiCad builds the plugin's environment itself on the first start
@@ -44,7 +51,7 @@ def main(tag, runs):
                 "if ($p) { 'pressing OK on the OpenGL message'; $s = New-Object -ComObject WScript.Shell; [void]$s.AppActivate($p.Id); Start-Sleep -m 300; $s.SendKeys('{ENTER}') }"], timeout=60)
             if time.time() > next_shot: shot(f"wait-{int(time.time() - begin)}"); next_shot += 45
             time.sleep(3)
-        shot(f"{tag}-{folder}".replace(" ", "_"))
+        shot(f"{tag}-{folder}".replace(" ", "_").replace(UNI.replace(" ", "_"), "uni"))
         if python is None:
             say("KiCad's API or environment never became ready; editor exit code:", editor.poll(), "envs:", glob.glob(str(root / "cache/**/com.fblaze.velatrace/*"), recursive=True)); failed = True
             if probe: say("last probe:", probe.stdout.decode(errors="replace")[-500:], probe.stderr.decode(errors="replace")[-1500:])

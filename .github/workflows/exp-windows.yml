@@ -11,9 +11,10 @@ jobs:
       matrix:
         include:
           - {id: old-demo, tag: v0.2.0, run: 'demo:check'}
-          - {id: old-point, tag: v0.2.0, run: 'demo point:check'}
-          - {id: old-pic, tag: v0.2.0, run: 'pic:check'}
+          - {id: old-point, tag: v0.2.0, run: 'demo point:refpoint'}
+          - {id: old-pic, tag: v0.2.0, run: 'pic:refpoint'}
           - {id: new-demo, tag: HEAD, run: 'demo:check'}
+          - {id: new-uni, tag: HEAD, run: 'uni:check'}
           - {id: new-pic, tag: HEAD, run: 'pic:check'}
           - {id: new-point-full, tag: HEAD, run: 'demo point:full'}
     name: ${{ matrix.id }}
@@ -29,7 +30,9 @@ jobs:
           choco install kicad --version 10.0.9 -y --no-progress --execution-timeout 1500 | Select-Object -Last 3
           & "C:\Program Files\KiCad\10.0\bin\kicad-cli.exe" version
           & "C:\Program Files\KiCad\10.0\bin\python.exe" --version
-      - run: python exp/win.py ${{ matrix.tag }} "${{ matrix.run }}"
+      - env:
+          PYTHONIOENCODING: utf-8
+        run: python exp/win.py ${{ matrix.tag }} "${{ matrix.run }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -37,3 +40,22 @@ jobs:
           path: |
             ${{ runner.temp }}/vt/*.png
             ${{ runner.temp }}/vt/*.log
+  native:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install KiCad 10.0.9
+        shell: pwsh
+        run: |
+          choco install kicad --version 10.0.9 -y --no-progress --execution-timeout 1500 | Select-Object -Last 3
+          & "C:\Program Files\KiCad\10.0\bin\kicad-cli.exe" version
+          & "C:\Program Files\KiCad\10.0\bin\python.exe" --version
+      - shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          VELATRACE_TEST_KICAD_CLI: C:\Program Files\KiCad\10.0\bin\kicad-cli.exe
+          VELATRACE_TEST_KICAD_PYTHON: C:\Program Files\KiCad\10.0\bin\python.exe
+        run: |
+          python -m pip install -q -e '.[dev]'
+          python -m pytest -rs tests/test_native_kicad.py tests/test_jlc_export.py tests/test_kicad_cli.py
